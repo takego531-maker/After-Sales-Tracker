@@ -328,7 +328,7 @@ function fmtRefreshInterval(ms){
   const min = Math.round(sec/60);
   return min + " menit";
 }
-const BUILD_TAG = "build-2026-11-12-03"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
+const BUILD_TAG = "build-2026-12-01-01"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
 document.title = "[" + BUILD_TAG + "] After Sales Tracker"; // supaya kelihatan di tab browser, tidak mungkin kelewat
 
 /* Nama tab di Google Sheet — harus persis sama dengan hasil import xlsx */
@@ -1434,7 +1434,7 @@ async function renderDashboard(){
   let serviceStats = null;
   {
     const sc = scRows || [];
-    const openSC = sc.filter(r => r.jobStatus==="WIP" || ["Open","Pending"].includes(r.status)).length;
+    const openSC = sc.filter(isWipStatus).length;
     let warrantyRate = null;
     if(warS){
       let war = rowsToObjects(warS, { date:6, externalNo:2, approvedValue:7, claimedValue:9 });
@@ -2160,6 +2160,39 @@ async function renderOsa(){
   const shortByWarehouse = groupSum(shortfallItems, r=>r.warehouse, r=>Math.abs(toNum(r.cek)));
   const worst = topN(rows, r=>-toNum(r.cek), 8);
 
+  // Daftar part tidak tersupply (Cek < 0) + status Inventory Profile bulan terakhir (Dead/Slow/Medium/Fast)
+  let ipLatestLabel = "-", ipMap = null;
+  try{
+    const ips = await fetchSheet("invProfile");
+    let ipRows = rowsToObjects(ips, { branch:0, partNo:1, inStock:4, category:11, month:14, year:15 }).filter(r => r.partNo);
+    ipRows.forEach(r => { r.period = parseFullMonthPeriod(r.month, r.year); });
+    const ipPeriods = Array.from(new Set(ipRows.map(r=>r.period).filter(Boolean))).sort();
+    const ipLatest = ipPeriods[ipPeriods.length-1];
+    if(ipLatest){
+      ipLatestLabel = FULL_MONTHS[Number(ipLatest.split("-")[1])-1] + " " + ipLatest.split("-")[0];
+      ipMap = {};
+      ipRows.filter(r => r.period === ipLatest).forEach(r => { ipMap[String(r.partNo).trim() + "|" + String(r.branch||"").trim()] = r; });
+    }
+  }catch(e){ ipMap = null; }
+  const OSA_STAT = { "DEAD STOCK":"Dead Stock", "SLOW":"Slow", "MEDIUM":"Medium", "FAST":"Fast" };
+  const OSA_STAT_ORDER = ["Dead Stock","Slow","Medium","Fast","Not in Inventory Profile"];
+  const notSup = {};
+  shortfallItems.forEach(r => {
+    const key = String(r.item).trim() + "|" + (r.branch||"");
+    const o = notSup[key] || (notSup[key] = { item:r.item, desc:r.desc, partGroup:r.partGroup, branch:r.branch, lines:0, req:0, ful:0, short:0 });
+    o.lines++; o.req += toNum(r.qty); o.ful += toNum(r.realisasi); o.short += Math.abs(toNum(r.cek));
+  });
+  const notSupList = Object.values(notSup).map(o => {
+    const ip = ipMap ? ipMap[String(o.item).trim() + "|" + (o.branch||"")] : null;
+    o.status = !ipMap ? "-" : (ip ? (OSA_STAT[String(ip.category||"").trim().toUpperCase()] || (String(ip.category||"").trim() || "-")) : "Not in Inventory Profile");
+    o.ipStock = ip ? toNum(ip.inStock) : "";
+    return o;
+  }).sort((a,b)=> b.short-a.short);
+  const notSupStatusSummary = OSA_STAT_ORDER.concat(["-"]).map(st => {
+    const rs = notSupList.filter(o=>o.status===st);
+    return rs.length ? [escapeHtml(st==="-" ? "No Inventory Profile data" : st), rs.length.toLocaleString("id-ID"), rs.reduce((a,o)=>a+o.short,0).toLocaleString("id-ID")] : null;
+  }).filter(Boolean);
+
   // Tren Fulfillment Rate per bulan (basis jumlah Part No/baris permintaan) — Januari s.d. bulan berjalan, tidak terpengaruh filter tanggal
   const trendPeriods = yearToDatePeriods();
   const totalReqByPeriod = trendPeriods.map(p => rowsAllDates.filter(r=>periodKey(r.date)===p).length);
@@ -2176,6 +2209,18 @@ async function renderOsa(){
     const branchRate = branchRows.length ? Math.round(branchFulfilled/branchRows.length*100) : 0;
     return [escapeHtml(branch), branchRows.length.toLocaleString("id-ID"), branchFulfilled.toLocaleString("id-ID"), branchRate+"%"];
   });
+
+  const notSupTitle = "Not-Supplied Parts with Inventory Status (" + ipLatestLabel + ")";
+  const notSupHtml = (() => {
+    const html = tableHtml(notSupTitle, ["Item No","Description","Part Group","Branch","Demand Lines","Requested","Fulfilled","Shortfall","Inventory Status","In Stock (Profile)"],
+      notSupList.slice(0,15).map(o=>[escapeHtml(o.item), escapeHtml(o.desc), escapeHtml(o.partGroup), escapeHtml(o.branch), o.lines, o.req, o.ful, o.short, escapeHtml(o.status), o.ipStock]));
+    if(!notSupList.length) return html;
+    const head = `<div class="card-title-row" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+      <div class="card-title" style="margin:0;">${escapeHtml(notSupTitle)}</div>
+      <button class="btn" id="osa-export-notsup" style="padding:6px 12px;font-size:12px;">⬇️ Export Excel — All Not-Supplied Parts (${notSupList.length.toLocaleString("id-ID")} rows)</button>
+    </div>`;
+    return html.replace('<div class="card-title">' + escapeHtml(notSupTitle) + '</div>', () => head);
+  })();
 
   pageBody.innerHTML = pgSelectBar("osa", pgOsaNames) + `
     <div class="kpi-row">
@@ -2196,7 +2241,16 @@ async function renderOsa(){
       pgOsa.map(x=>[escapeHtml(x.g), x.n.toLocaleString("id-ID"), x.ok.toLocaleString("id-ID"), x.n?Math.round(x.ok/x.n*100)+"%":"-", x.short.toLocaleString("id-ID")]))}
     ${tableHtml("Items with Largest Shortfall", ["Item No","Description","Part Group","Warehouse","Requested","Fulfilled","Shortfall"],
       worst.filter(r=>toNum(r.cek)<0).map(r=>[escapeHtml(r.item), escapeHtml(r.desc), escapeHtml(r.partGroup), escapeHtml(r.warehouse), toNum(r.qty), toNum(r.realisasi), Math.abs(toNum(r.cek))]))}
+    ${tableHtml("Not-Supplied Parts per Inventory Status", ["Inventory Status","Part No (per Branch)","Qty Short"], notSupStatusSummary)}
+    ${notSupHtml}
+    <div class="empty-note">Catatan: daftar Not-Supplied = semua permintaan dengan Cek &lt; 0 (termasuk yang terpenuhi sebagian), dijumlah per Item No dan Branch, mengikuti filter Tanggal, Branch, dan Part Group. Inventory Status diambil dari tab Inventory Profile bulan terakhir (${escapeHtml(ipLatestLabel)}) menurut Part No dan Branch yang sama; part yang tidak ada di sana ditandai "Not in Inventory Profile".${ipMap ? "" : " Data Inventory Profile belum tersedia untuk Company ini, sehingga status belum bisa ditampilkan."}</div>
   `;
+  const notSupBtn = document.getElementById("osa-export-notsup");
+  if(notSupBtn) notSupBtn.addEventListener("click", () => {
+    const rowsX = [["Item No","Description","Part Group","Branch","Demand Lines","Requested","Fulfilled","Shortfall","Inventory Status","In Stock (Inventory Profile)","Inventory Profile Period"]];
+    notSupList.forEach(o => rowsX.push([o.item, o.desc, o.partGroup, o.branch, o.lines, o.req, o.ful, o.short, o.status, o.ipStock, ipLatestLabel]));
+    ctDownloadExcel("OSA_Not_Supplied_Parts_" + currentCompany + ".xlsx", "Not Supplied", rowsX);
+  });
   pgWireSelect("osa", renderOsa);
   drawLine("chart-osa-trend", trendPeriods.map(periodLabel), [{label:"Fulfillment Rate (%)", data:rateByPeriod.map(v=>v==null?0:v), color:COLORS.teal}]);
   drawBar("chart-osa-ordersupply", trendPeriods.map(periodLabel), [
@@ -2518,6 +2572,9 @@ async function renderInventoryProfile(){
   const topDead = topN(rowsLatest.filter(r=>r.category==="DEAD STOCK"), r=>toNum(r.totalValue), 8);
   // Semua Dead Stock bulan terbaru (ikut filter Company/Branch), urut Value terbesar — untuk Export Excel
   const allDead = rowsLatest.filter(r=>r.category==="DEAD STOCK").sort((a,b)=>toNum(b.totalValue)-toNum(a.totalValue));
+  // Sama untuk Slow Moving
+  const allSlow = rowsLatest.filter(r=>r.category==="SLOW").sort((a,b)=>toNum(b.totalValue)-toNum(a.totalValue));
+  const topSlow = allSlow.slice(0,8);
 
   // Jumlah Part No per Model (top 8 + Lainnya)
   const countByModel = groupCount(rowsLatest.filter(r=>r.model), r=>r.model);
@@ -2605,7 +2662,18 @@ async function renderInventoryProfile(){
       </div>`;
       return html.replace('<div class="card-title">' + escapeHtml(deadTitle) + '</div>', () => head);
     })()}
-    <div class="empty-note">Catatan: KPI, chart kategori, breakdown per cabang, dan tabel Dead Stock di atas hanya untuk bulan terbaru (tidak dijumlah dari semua bulan). Filter Tanggal tidak berlaku di halaman ini — gunakan chart tren untuk melihat pergerakan antar bulan.<br>Catatan sumber nilai: nilai di halaman ini dihitung dari kolom Price/Qty di tab Inventory Profile. Angkanya dapat berbeda dari halaman Stock Inventory (harga dari tab Stock On Hand) karena dasar harga kedua tab berbeda — jumlah part dan Qty tetap sama.</div>
+    ${(() => {
+      const slowTitle = "Highest-Value Slow Moving (" + latestLabel + ")";
+      const html = tableHtml(slowTitle, ["Part No","Description","Part Group","Model","Branch","Stock","Value"],
+        topSlow.map(r=>[escapeHtml(r.partNo), escapeHtml(r.desc), escapeHtml(r.partGroup), escapeHtml(String(r.model==null?"":r.model).trim() || "-"), escapeHtml(r.branch), toNum(r.inStock), fmtRp(toNum(r.totalValue))]));
+      if(!allSlow.length) return html;
+      const head = `<div class="card-title-row" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+        <div class="card-title" style="margin:0;">${escapeHtml(slowTitle)}</div>
+        <button class="btn" id="profile-export-slow" style="padding:6px 12px;font-size:12px;">⬇️ Export Excel — All Slow Moving (${allSlow.length.toLocaleString("id-ID")} rows)</button>
+      </div>`;
+      return html.replace('<div class="card-title">' + escapeHtml(slowTitle) + '</div>', () => head);
+    })()}
+    <div class="empty-note">Catatan: KPI, chart kategori, breakdown per cabang, dan tabel Dead Stock / Slow Moving di atas hanya untuk bulan terbaru (tidak dijumlah dari semua bulan). Filter Tanggal tidak berlaku di halaman ini — gunakan chart tren untuk melihat pergerakan antar bulan.<br>Catatan sumber nilai: nilai di halaman ini dihitung dari kolom Price/Qty di tab Inventory Profile. Angkanya dapat berbeda dari halaman Stock Inventory (harga dari tab Stock On Hand) karena dasar harga kedua tab berbeda — jumlah part dan Qty tetap sama.</div>
   `;
   const exportDeadBtn = document.getElementById("profile-export-dead");
   if(exportDeadBtn) exportDeadBtn.addEventListener("click", () => {
@@ -2616,6 +2684,16 @@ async function renderInventoryProfile(){
       toNum(r.pricePerQty), toNum(r.totalValue), latestLabel]));
     rowsX.push(["TOTAL","","","","", allDead.reduce((a,r)=>a+toNum(r.inStock),0),"","","","","","", allDead.reduce((a,r)=>a+toNum(r.totalValue),0), ""]);
     ctDownloadExcel("Dead_Stock_Parts_" + currentCompany + "_" + latestLabel.replace(/\s+/g,"-") + ".xlsx", "Dead Stock", rowsX);
+  });
+  const exportSlowBtn = document.getElementById("profile-export-slow");
+  if(exportSlowBtn) exportSlowBtn.addEventListener("click", () => {
+    const fd = d => (d instanceof Date && !isNaN(d.getTime())) ? fmtDate(d) : (d ? String(d) : "");
+    const rowsX = [["Branch","Part No","Description","Part Group","Model","In Stock","Roll Out 12m","Last GR","Last GI","Aging by GR","Aging by GI","Price per Qty","Total Value","Period"]];
+    allSlow.forEach(r => rowsX.push([r.branch, r.partNo, r.desc, r.partGroup, String(r.model==null?"":r.model).trim(), toNum(r.inStock), toNum(r.rollOut12m),
+      fd(r.lastGrDate), fd(r.lastGiDate), r.agingByGr==null||r.agingByGr===""?"":toNum(r.agingByGr), r.agingByGi==null||r.agingByGi===""?"":toNum(r.agingByGi),
+      toNum(r.pricePerQty), toNum(r.totalValue), latestLabel]));
+    rowsX.push(["TOTAL","","","","", allSlow.reduce((a,r)=>a+toNum(r.inStock),0),"","","","","","", allSlow.reduce((a,r)=>a+toNum(r.totalValue),0), ""]);
+    ctDownloadExcel("Slow_Moving_Parts_" + currentCompany + "_" + latestLabel.replace(/\s+/g,"-") + ".xlsx", "Slow Moving", rowsX);
   });
   drawPie("chart-profile-value", catOrder, catOrder.map(c=>valueByCategory[c]||0), catOrder.map(c=>CAT_COLORS[c]));
   drawPie("chart-profile-count", modelLabels, modelCounts);
@@ -2718,6 +2796,9 @@ function parseServiceCallDate(s){
   const d = new Date(s);
   return isNaN(d) ? null : d;
 }
+
+// WIP / Open Service Call ditentukan HANYA dari kolom Status (kolom R) = "Open". Kolom Job Status (AB) sengaja tidak dipakai.
+function isWipStatus(r){ return String(r.status==null?"":r.status).trim().toLowerCase() === "open"; }
 
 function buildServiceCallRowsRaw(s){
   let rows = rowsToObjects(s, {
@@ -2928,7 +3009,7 @@ async function renderWip(){
   // WIP soal aging (umur pekerjaan) — dihitung dari SEMUA service call yang masih open,
   // tidak dibatasi filter tanggal yang sedang aktif (cuma ikut filter Cabang).
   const allDates = applyFilters(rawRows, null, "branch"); // hanya ikut filter Cabang, tanggal diabaikan
-  const rows = allDates.filter(r => r.jobStatus === "WIP" || ["Open","Pending"].includes(r.status));
+  const rows = allDates.filter(isWipStatus); // WIP = kolom Status (R) = Open saja; kolom Job Status (AB) tidak dipakai
 
   const now = new Date();
   rows.forEach(r => { r.agingDays = r.startDate instanceof Date ? Math.floor((now - r.startDate)/86400000) : null; });
