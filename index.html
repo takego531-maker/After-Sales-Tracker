@@ -349,7 +349,7 @@ function fmtRefreshInterval(ms){
   const min = Math.round(sec/60);
   return min + " menit";
 }
-const BUILD_TAG = "build-2026-12-02-03"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
+const BUILD_TAG = "build-2026-12-02-04"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
 document.title = "[" + BUILD_TAG + "] After Sales Tracker"; // supaya kelihatan di tab browser, tidak mungkin kelewat
 
 /* Nama tab di Google Sheet — harus persis sama dengan hasil import xlsx */
@@ -1876,8 +1876,8 @@ async function renderPurchaseOrder(){
       ${chartCardShell("chart-po-status", "Status Order")}
     </div>
     ${tableHtml("Summary per Branch", ["Branch","PO/SO Open","Invoiced PO/SO","Closed PO/SO – Not Yet Invoiced","Total PO/SO"], poResumeRows)}
-    ${tableHtml("Latest Orders", ["No","Date","Customer","Branch","Value","Status"],
-      recent.map(r=>[r.no, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), fmtRp(toNum(r.value)), escapeHtml(statusLabel(r))]))}
+    ${tableWithExport("Latest Orders", ["No","Date","Customer","Branch","Value","Status"],
+      recent.map(r=>[r.no, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), fmtRp(toNum(r.value)), escapeHtml(statusLabel(r))]), "po-export", rows.length)}
     ${hasInvoiceData ? tableHtml("Closed – Not Yet Invoiced", ["No","Date","Customer","Branch","Value"],
       topN(closedNotInvoiced, r=>r.date instanceof Date?r.date.getTime():0, 8).map(r=>[r.no, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), fmtRp(toNum(r.value))])) : ""}
   `;
@@ -1887,6 +1887,12 @@ async function renderPurchaseOrder(){
   }else{
     drawPie("chart-po-status", ["Open","Closed"], [openCount, closedCount]);
   }
+  wireExportBtn("po-export", "Purchase_Orders", "Purchase Orders", () => {
+    const x = [["No","Date","Customer","Branch","Due Date","Ref.","Value (excl. PPN)","Status","Invoiced"]];
+    exByDateDesc(rows).forEach(r => x.push([r.no, exDate(r.date), r.customer, r.branch, exDate(r.dueDate), r.ref || "", Math.round(toNum(r.value)), r.status || "", hasInvoiceData ? (r.invoiced ? "Yes" : "No") : ""]));
+    x.push(["TOTAL","","","","","", Math.round(rows.reduce((a,r)=>a+toNum(r.value),0)), "", ""]);
+    return x;
+  });
 }
 
 /* ============================================================== *
@@ -1953,14 +1959,20 @@ async function renderDeliveryOrder(){
       ${chartCardShell("chart-do-branch", "Delivery per Branch")}
     </div>
     ${tableHtml("Summary per Branch", ["Branch","Invoiced DO","Not Yet Invoiced DO","Total DO"], doResumeRows)}
-    ${tableHtml("Latest Deliveries", ["No","Date","Customer","Branch","Value","Status"],
-      recent.map(r=>[r.no, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), fmtRp(toNum(r.value)), escapeHtml(statusLabel(r))]))}
+    ${tableWithExport("Latest Deliveries", ["No","Date","Customer","Branch","Value","Status"],
+      recent.map(r=>[r.no, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), fmtRp(toNum(r.value)), escapeHtml(statusLabel(r))]), "do-export", rows.length)}
     ${hasInvoiceData ? tableHtml("Closed – Not Yet Invoiced", ["No","Date","Customer","Branch","Value"],
       topN(closedNotInvoiced, r=>r.date instanceof Date?r.date.getTime():0, 8).map(r=>[r.no, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), fmtRp(toNum(r.value))])) : ""}
   `;
   drawLine("chart-do-trend", periods.map(periodLabel), [{label:"DO Count", data:periods.map(p=>byPeriod[p]||0), color:COLORS.teal}]);
   const branchEntries = Object.entries(byBranch).sort((a,b)=>b[1]-a[1]).slice(0,6);
   drawBar("chart-do-branch", branchEntries.map(e=>e[0]), [{label:"Count", data:branchEntries.map(e=>e[1]), color:COLORS.gold}]);
+  wireExportBtn("do-export", "Delivery_Orders", "Delivery Orders", () => {
+    const x = [["No","Date","Customer","Branch","Value (excl. PPN)","Status","Invoiced"]];
+    exByDateDesc(rows).forEach(r => x.push([r.no, exDate(r.date), r.customer, r.branch, Math.round(toNum(r.value)), r.status || "", hasInvoiceData ? (r.invoiced ? "Yes" : "No") : ""]));
+    x.push(["TOTAL","","","", Math.round(rows.reduce((a,r)=>a+toNum(r.value),0)), "", ""]);
+    return x;
+  });
 }
 
 /* ============================================================== *
@@ -2085,9 +2097,9 @@ async function renderInvoice(){
     </div>
     ${tableHtml("Summary per Branch — " + periodLabel + " (Value & Achievement vs Budget)",
       ["Branch", ...RESUME_TYPES, "Total"], resumeRows)}
-    ${tableHtml("Latest Invoices", ["Invoice","Date","Customer","Branch","Type","Value","Ref. Quotation","Ref. SO","Ref. DO"],
+    ${tableWithExport("Latest Invoices", ["Invoice","Date","Customer","Branch","Type","Value","Ref. Quotation","Ref. SO","Ref. DO"],
       recent.map(r=>[r.invoice, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), escapeHtml(r.type), fmtRp(toNum(r.value)),
-        escapeHtml(r.refQuotation||"-"), escapeHtml(r.refOrder||"-"), escapeHtml(r.refDelivery||"-")]))}
+        escapeHtml(r.refQuotation||"-"), escapeHtml(r.refOrder||"-"), escapeHtml(r.refDelivery||"-")]), "invoice-export", rows.length)}
     <div class="empty-note">Catatan: sheet Sales Invoice pada export ini belum memuat kolom jatuh tempo/status bayar, sehingga KPI piutang (AR aging) belum bisa ditampilkan. Referensi Quotation/SO/DO diambil dari pola teks "Based On ..." di kolom Remarks — kalau ada invoice tanpa referensi, kemungkinan memang tidak diawali quotation resmi, atau format Remarks-nya belum sesuai pola.</div>
   `;
   drawLine("chart-inv-trend", monthLabels, [
@@ -2095,6 +2107,12 @@ async function renderInvoice(){
     { label: String(thisYear), data: thisYearData, color: COLORS.teal },
   ]);
   drawPie("chart-inv-div", Object.keys(typeSplit), Object.values(typeSplit));
+  wireExportBtn("invoice-export", "Invoices", "Invoices", () => {
+    const x = [["Invoice","Date","Customer","Branch","Type","Division","Value (excl. PPN)","Ref. Quotation","Ref. SO","Ref. DO"]];
+    exByDateDesc(rows).forEach(r => x.push([r.invoice, exDate(r.date), r.customer, r.branch, r.type || "", r.division || "", Math.round(toNum(r.value)), r.refQuotation || "", r.refOrder || "", r.refDelivery || ""]));
+    x.push(["TOTAL","","","","","", Math.round(rows.reduce((a,r)=>a+toNum(r.value),0)), "", "", ""]);
+    return x;
+  });
 }
 
 /* ============================================================== *
@@ -3656,6 +3674,26 @@ function ctDownloadExcel(filename, sheetName, rows){
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
   XLSX.writeFile(wb, filename);
 }
+
+/* Tabel "Latest ..." dengan tombol Export Excel (semua baris sesuai filter) di sisi kanan judul */
+function tableWithExport(title, headers, bodyRows, btnId, count){
+  const html = tableHtml(title, headers, bodyRows);
+  if(!count) return html;
+  const head = `<div class="card-title-row" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+    <div class="card-title" style="margin:0;">${escapeHtml(title)}</div>
+    <button class="btn" id="${btnId}" style="padding:6px 12px;font-size:12px;">⬇️ Export Excel — All in Filter (${count.toLocaleString("id-ID")} rows)</button>
+  </div>`;
+  return html.replace('<div class="card-title">' + escapeHtml(title) + '</div>', () => head);
+}
+function wireExportBtn(btnId, filenameBase, sheetName, rowsX){
+  const b = document.getElementById(btnId);
+  if(!b) return;
+  const from = globalFilters.dateFrom ? periodKey(globalFilters.dateFrom) : "start";
+  const to = globalFilters.dateTo ? periodKey(globalFilters.dateTo) : "now";
+  b.addEventListener("click", () => ctDownloadExcel(filenameBase + "_" + currentCompany + "_" + from + "_to_" + to + ".xlsx", sheetName, rowsX()));
+}
+const exDate = d => (d instanceof Date && !isNaN(d)) ? fmtDate(d) : (d ? String(d) : "");
+const exByDateDesc = rows => rows.slice().sort((a,b) => (b.date instanceof Date ? b.date.getTime() : 0) - (a.date instanceof Date ? a.date.getTime() : 0));
 
 function ctBuildNote(invStatus, quoStatus){
   if(invStatus === "none" && quoStatus === "none")
