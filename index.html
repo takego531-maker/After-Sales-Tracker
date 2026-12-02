@@ -349,7 +349,7 @@ function fmtRefreshInterval(ms){
   const min = Math.round(sec/60);
   return min + " menit";
 }
-const BUILD_TAG = "build-2026-12-02-01"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
+const BUILD_TAG = "build-2026-12-02-02"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
 document.title = "[" + BUILD_TAG + "] After Sales Tracker"; // supaya kelihatan di tab browser, tidak mungkin kelewat
 
 /* Nama tab di Google Sheet — harus persis sama dengan hasil import xlsx */
@@ -3849,11 +3849,11 @@ async function renderSalesTrend(){
     return h + "</tr>";
   }).join("");
   const headCols = st.view === "yearly"
-    ? years.map(y => `<th class="num">${y === curY ? y + " YTD" : y}</th>`).join("") + `<th>Growth</th><th class="num">Avg/Year</th>`
+    ? years.map(y => `<th class="num">${y === curY ? y + " YTD" : y}<br><span style="font-weight:400;font-size:9.5px;">${y === curY ? "(1 Jan–" + curD + " " + MONTH_ORDER[curM] + ")" : "(Jan–Dec)"}</span></th>`).join("") + `<th>Growth</th><th class="num">Avg/Year</th>`
     : months.map(m => `<th class="num">${m.label}</th>`).join("") + `<th>Growth</th><th class="num">Avg/Month</th><th class="num">Carry Over</th>`;
   const tableTitle = st.view === "yearly" ? "Yearly" : "Monthly — Last 12 Months";
   const tableSub = st.view === "yearly"
-    ? `${curY} YTD = 1 Jan sampai hari ini (belum setahun penuh). Growth = ${curY} YTD dibanding periode yang sama ${curY-1}. Avg/Year hanya dari tahun penuh.`
+    ? `Tahun lalu = total setahun penuh (1 Jan–31 Des). ${curY} YTD = 1 Jan sampai hari ini (belum setahun penuh), jadi jangan dibandingkan langsung dengan kolom tahun penuh. Growth = ${curY} YTD dibanding periode yang sama ${curY-1}. Avg/Year hanya dari tahun penuh. Catatan: tabel Invoice di Customer Trend memotong semua tahun sampai tanggal yang sama (1 Jan–hari ini), sehingga angkanya lebih kecil untuk tahun-tahun lama.`
     : `Growth = 3 bulan terakhir dibanding 3 bulan sebelumnya. Carry Over = PO/DO dalam 12 bulan terakhir sebelum bulan ini yang sampai hari ini belum menjadi Invoice.`;
 
   pageBody.innerHTML = `
@@ -3891,7 +3891,7 @@ async function renderSalesTrend(){
   const ex = document.getElementById("st-export");
   if(ex) ex.addEventListener("click", () => {
     const head = ["Customer","Machine UIO","Document"];
-    const wb = st.view === "yearly" ? years.map(y => y === curY ? y + " YTD" : String(y)).concat(["Growth %", "Avg/Year"])
+    const wb = st.view === "yearly" ? years.map(y => y === curY ? y + " YTD (1 Jan-" + curD + " " + MONTH_ORDER[curM] + ")" : y + " (Jan-Dec)").concat(["Growth %", "Avg/Year"])
       : months.map(m => m.label).concat(["Growth % (3 mo vs prev 3 mo)", "Avg/Month", "Carry Over (Rp)"]);
     const rowsX = [head.concat(wb, ["Auto Remarks"])];
     list.forEach(c => ST_DOCS.forEach((d, di) => {
@@ -4301,7 +4301,7 @@ async function renderCustomerTrend(){
           <thead><tr>
             <th>Customer</th><th style="text-align:right">Machine Population (Active)</th>
             <th style="text-align:right">Avg. Parts Purchase/Unit</th>
-            ${YEARS.map(y => `<th style="text-align:right">Invoice ${y}<br><span style="font-weight:400;font-size:9.5px;">(to ${monthLabel}${y===currentYear?', YTD':''})</span></th>`).join("")}
+            ${YEARS.map(y => `<th style="text-align:right">Invoice ${y}<br><span style="font-weight:400;font-size:9.5px;">(1 Jan–${todayDay} ${monthLabel}${y===currentYear?', YTD':''})</span></th>`).join("")}
             <th>Status</th><th style="text-align:right">Growth since ${minYear}</th><th>Auto Notes</th>
           </tr></thead>
           <tbody id="ct-main-tbody"></tbody>
@@ -4318,7 +4318,7 @@ async function renderCustomerTrend(){
         <table class="ast-table" id="ct-group-table">
           <thead><tr>
             <th>Group</th><th style="text-align:right"># Customer</th><th style="text-align:right">Machine Population (Active)</th>
-            ${YEARS.map(y => `<th style="text-align:right">Invoice ${y}<br><span style="font-weight:400;font-size:9.5px;">(to ${monthLabel}${y===currentYear?', YTD':''})</span></th>`).join("")}
+            ${YEARS.map(y => `<th style="text-align:right">Invoice ${y}<br><span style="font-weight:400;font-size:9.5px;">(1 Jan–${todayDay} ${monthLabel}${y===currentYear?', YTD':''})</span></th>`).join("")}
             <th>Status</th><th style="text-align:right">Growth since ${minYear}</th><th>Auto Notes</th>
           </tr></thead>
           <tbody id="ct-group-tbody"></tbody>
@@ -4408,7 +4408,7 @@ async function renderCustomerTrend(){
 
   function ctExportMain(){
     const headers = ["Customer", "Activity Category", "Machine Population (Active)", `Avg. Parts Purchase/Unit (since ${minYear})`,
-      ...YEARS.map(y => `Invoice ${y} (to ${monthLabel})`),
+      ...YEARS.map(y => `Invoice ${y} (1 Jan–${todayDay} ${monthLabel})`),
       "Invoice Status", "Status Quotation", `Growth since ${minYear} (%)`, "Auto Notes"];
     const rows = [headers];
     ctMainListCache.forEach(c => {
@@ -4432,7 +4432,7 @@ async function renderCustomerTrend(){
     });
     return `<div class="ct-detail-inner"><div class="ct-detail-table-wrap" style="max-width:680px;">
       <table class="ct-detail-table">
-        <thead><tr><th>Customers in This Group</th><th>Population</th><th>Invoice ${currentYear-1} (to ${monthLabel})</th><th>Invoice ${currentYear} (to ${monthLabel})</th><th>Status</th></tr></thead>
+        <thead><tr><th>Customers in This Group</th><th>Population</th><th>Invoice ${currentYear-1} (1 Jan–${todayDay} ${monthLabel})</th><th>Invoice ${currentYear} (1 Jan–${todayDay} ${monthLabel})</th><th>Status</th></tr></thead>
         <tbody>${rows}</tbody></table></div></div>`;
   }
 
@@ -4467,7 +4467,7 @@ async function renderCustomerTrend(){
 
   function ctExportGroups(){
     const headers = ["Group", "# Customer", "Machine Population (Active)",
-      ...YEARS.map(y => `Invoice ${y} (to ${monthLabel})`),
+      ...YEARS.map(y => `Invoice ${y} (1 Jan–${todayDay} ${monthLabel})`),
       "Status", `Growth since ${minYear} (%)`, "Auto Notes"];
     const rows = [headers];
     groupList.forEach(g => {
