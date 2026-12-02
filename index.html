@@ -349,7 +349,7 @@ function fmtRefreshInterval(ms){
   const min = Math.round(sec/60);
   return min + " menit";
 }
-const BUILD_TAG = "build-2026-12-02-04"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
+const BUILD_TAG = "build-2026-12-03-01"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
 document.title = "[" + BUILD_TAG + "] After Sales Tracker"; // supaya kelihatan di tab browser, tidak mungkin kelewat
 
 /* Nama tab di Google Sheet — harus persis sama dengan hasil import xlsx */
@@ -366,6 +366,7 @@ const SHEETS = {
   customerAlias: "Customer Alias",
   serviceCall: "Service Call",
   mhc: "Machine Health Check",
+  mhcParts: "MHC Parts Recommendation", // rekomendasi part dari Aspire (IKE: "IKE-MHC Parts Recommendation")
   mhcLegacy: "Machine Health Check (Lama)", // arsip MHC struktur lama (33 kolom) — hanya dibaca untuk riwayat
   budget: "Budget",
   population: "Machine_Population",
@@ -386,6 +387,14 @@ const MHC_COLS = {
   totalQuotation: ["TOTAL QUOTATION (IDR)", 174], totalInvoice: ["TOTAL INVOICE (IDR)", 175],
   partsReason: ["PARTS REASON FOR LOSE", 163], serviceReason: ["SERVICE REASON FOR LOSE", 173],
   mhcStatus: ["MHC STATUS", 180], mhcNo: ["MHC NO", 184],
+  // Kolom baru dari Aspire — hanya dicari lewat NAMA header (null = tanpa posisi cadangan; tab IKE punya kolom lebih sedikit)
+  quotationType: ["QUOTATION TYPE", null], partsQuotValue: ["PARTS QUOTATION VALUE (IDR)", null], partsInvValue: ["PARTS INVOICE VALUE (IDR)", null],
+  serviceQuotValue: ["SERVICE QUOTATION VALUE (IDR)", null], serviceInvValue: ["SERVICE INVOICE VALUE (IDR)", null],
+  partsQuotStatus: ["PARTS QUOTATION STATUS", null], serviceQuotStatus: ["SERVICE QUOTATION STATUS", null],
+  quotationSubmitDate: ["QUOTATION SUBMIT DATE", null], submitLateReason: ["SUBMIT LATE REASON", null],
+  lastFollowUp: ["LAST FOLLOW UP", null], nextFollowUp: ["NEXT FOLLOW UP", null], followUpCount: ["FOLLOW UP COUNT", null],
+  partsQuotAging: ["PARTS QUOTATION AGING (DAY)", null], serviceQuotAging: ["SERVICE QUOTATION AGING (DAY)", null],
+  inspectorRole: ["INSPECTOR ROLE", null], pssrAttend: ["PSSR ATTEND", null], reportPdf: ["REPORT PDF", null],
 };
 /* Riwayat MHC dari tab lama "Machine Health Check (Lama)" (struktur 33 kolom, posisi tetap; sudah dicek
    dengan screenshot header 2026-10-15). Tab baru dipakai untuk data baru; data lama hanya dipakai
@@ -393,7 +402,7 @@ const MHC_COLS = {
 const MHC_LEGACY_COLS = { branch:0, date:4, technician:5, customer:9, brand:11, model:12, serialNumber:13, totalQuotation:26, totalInvoice:27 };
 async function loadMhcLegacy(){ try{ return await fetchSheet("mhcLegacy"); }catch(e){ return null; } }
 function mhcMergedRows(sNew, sOld, fields){
-  const rowsNew = sNew ? rowsToObjects(sNew, mhcIndexMap(sNew, fields)) : [];
+  const rowsNew = sNew ? rowsToObjects(sNew, mhcIndexMap(sNew, fields), true) : [];
   let rowsOld = [];
   if(sOld && sOld.rows && sOld.rows.length){
     const map = {};
@@ -410,7 +419,7 @@ function mhcMergedRows(sNew, sOld, fields){
 function mhcIndexMap(sheet, fields){
   const H = ((sheet && sheet.cols) || []).map(h => String(h == null ? "" : h).replace(/\s+/g, " ").trim().toUpperCase());
   const m = {};
-  fields.forEach(f => { const [name, fallback] = MHC_COLS[f]; const i = H.indexOf(name); m[f] = i >= 0 ? i : fallback; });
+  fields.forEach(f => { const [name, fallback] = MHC_COLS[f]; const i = H.indexOf(name); m[f] = i >= 0 ? i : (fallback == null ? -1 : fallback); });
   return m;
 }
 
@@ -1303,13 +1312,15 @@ function noIkeDataBanner(moduleLabel){
   </div>`;
 }
 /* ---------- helpers for building row-objects from raw sheets ---------- */
-function rowsToObjects(sheet, indexMap){
-  // indexMap: {fieldName: colIndex}
-  return sheet.rows.map(r => {
+function rowsToObjects(sheet, indexMap, keepRaw){
+  // indexMap: {fieldName: colIndex}; keepRaw=true menyimpan baris asli di o._r (setelah filter baris kosong)
+  const out = [];
+  sheet.rows.forEach(r => {
     const o = {};
     for(const [field, idx] of Object.entries(indexMap)) o[field] = r[idx];
-    return o;
-  }).filter(o => Object.values(o).some(v => v !== null && v !== undefined && v !== ""));
+    if(Object.values(o).some(v => v !== null && v !== undefined && v !== "")){ if(keepRaw) o._r = r; out.push(o); }
+  });
+  return out;
 }
 
 /* ============================================================== *
@@ -2941,62 +2952,261 @@ async function renderWarranty(){
 /* ============================================================== *
  *  SERVICE > MACHINE HEALTH CHECK                                  *
  * ============================================================== */
+/* Aturan MHC baru (data dari Aspire):
+   - Status pipeline dibaca dari kolom MHC STATUS; bila kosong (data lama) diturunkan dari nilai quotation/invoice/alasan lose.
+   - Open Pipeline = Perlu Quotation + Quotation Dibuat + Negosiasi + Cari Part di JDS.
+   - Quotation dianggap terlambat bila (Quotation Submit Date − tanggal MHC) > MHC_SUBMIT_SLA_DAYS hari. */
+const MHC_SUBMIT_SLA_DAYS = 3;
+const MHC_OPEN_STATUSES = ["Perlu Quotation","Quotation Dibuat","Negosiasi","Cari Part di JDS"];
+const MHC_FIELDS = ["branch","date","technician","customer","brand","model","serialNumber","totalQuotation","totalInvoice","partsReason","serviceReason",
+  "mhcNo","mhcStatus","quotationType","partsQuotValue","partsInvValue","serviceQuotValue","serviceInvValue","partsQuotStatus","serviceQuotStatus",
+  "quotationSubmitDate","submitLateReason","lastFollowUp","nextFollowUp","followUpCount","partsQuotAging","serviceQuotAging","inspectorRole","pssrAttend","reportPdf"];
+const mhcDays = (a,b) => (a instanceof Date && b instanceof Date && !isNaN(a) && !isNaN(b)) ? Math.floor((b-a)/86400000) : null;
+const mhcPct = (a,b) => b ? Math.round(a/b*100) + "%" : "–";
+const mhcRp = n => n ? fmtRpShort(n) : "–";
+
+function mhcPrepare(rows){
+  const today = new Date();
+  rows.forEach(r => {
+    r.branch = normalizeBranch(r.branch);
+    r.old = !!r.legacy || String(r.reportPdf || "").trim().toLowerCase() === "data lama";
+    r.tq = toNum(r.totalQuotation); r.ti = toNum(r.totalInvoice);
+    r.pq = toNum(r.partsQuotValue); r.sq = toNum(r.serviceQuotValue);
+    r.pi = toNum(r.partsInvValue); r.si = toNum(r.serviceInvValue);
+    if(!r.tq && (r.pq || r.sq)) r.tq = r.pq + r.sq;
+    if(!r.ti && (r.pi || r.si)) r.ti = r.pi + r.si;
+    r.split = (r.pq + r.sq) > 0;
+    if(r.legacy) r.reasonForLose = String(r.legacyReason || "").trim();
+    else r.reasonForLose = [r.partsReason ? "Parts: " + r.partsReason : "", r.serviceReason ? "Service: " + r.serviceReason : ""].filter(Boolean).join(" · ");
+    let st = String(r.mhcStatus || "").trim();
+    if(!st){
+      if(r.ti > 0) st = "Invoice";
+      else if(r.reasonForLose) st = "Lose";
+      else if(r.tq > 0) st = r.old ? "Quotation (Data Lama)" : "Quotation Dibuat";
+      else st = "Tanpa Quotation";
+    }
+    r.st = st;
+    r.isLose = st === "Lose";
+    r.isInv = st === "Invoice" || r.ti > 0;
+    r.isOpen = MHC_OPEN_STATUSES.indexOf(st) >= 0;
+    r.hasQ = r.tq > 0 || ["Quotation Dibuat","Negosiasi","Cari Part di JDS","Invoice","Lose","Quotation (Data Lama)"].indexOf(st) >= 0;
+    // Lose: pisah Parts / Service
+    const pl = String(r.partsQuotStatus||"") === "Lose" || !!r.partsReason, sl = String(r.serviceQuotStatus||"") === "Lose" || !!r.serviceReason;
+    r.loseType = (pl && sl) ? "Parts & Service" : pl ? "Parts" : sl ? "Service" : "–";
+    r.loseValue = r.isLose ? (r.split ? ((pl ? r.pq : 0) + (sl ? r.sq : 0)) : r.tq) : 0;
+    if(r.isLose && r.loseValue === 0) r.loseValue = r.tq;
+    const ag = Math.max(toNum(r.partsQuotAging), toNum(r.serviceQuotAging));
+    r.aging = ag > 0 ? ag : (r.hasQ ? mhcDays(r.date, today) : null);
+    r.nextFu = r.nextFollowUp instanceof Date ? r.nextFollowUp : null;
+    r.lastFu = r.lastFollowUp instanceof Date ? r.lastFollowUp : null;
+    r.overdue = !!(r.nextFu && r.nextFu < today) || (r.aging != null && r.aging > 30 && r.isOpen);
+    r.submitDays = r.quotationSubmitDate instanceof Date ? mhcDays(r.date, r.quotationSubmitDate) : null;
+  });
+}
+
+function mhcExportRow(r){
+  return [r.mhcNo || "", exDate(r.date), r.branch, r.customer, r.brand, r.model, r.serialNumber, r.technician, r.st,
+    r.tq, r.pq || "", r.sq || "", r.ti, r.pi || "", r.si || "", r.isLose ? r.loseType : "", r.reasonForLose,
+    exDate(r.quotationSubmitDate), r.submitDays == null ? "" : r.submitDays, r.submitLateReason || "", exDate(r.lastFu), exDate(r.nextFu), r.followUpCount || "", r.aging == null ? "" : r.aging, r.old ? "Data lama" : "Aspire"];
+}
+const MHC_EXPORT_HEAD = ["MHC No","Tanggal MHC","Cabang","Customer","Brand","Model","Serial No","Teknisi","Status","Total Quotation","Quotation Parts","Quotation Service","Total Invoice","Invoice Parts","Invoice Service","Tipe Lose","Alasan Lose","Quotation Submit","Hari MHC→Submit","Alasan Telat","Last Follow Up","Next Follow Up","Jml Follow Up","Aging (hari)","Sumber"];
+
+function mhcPipelineBars(rows){
+  const order = ["Perlu Quotation","Quotation Dibuat","Negosiasi","Cari Part di JDS","Invoice","Lose","Quotation (Data Lama)","Tanpa Quotation"];
+  const colors = {"Perlu Quotation":"#c0392b","Quotation Dibuat":"#d4a017","Negosiasi":"#e08a1e","Cari Part di JDS":"#8e6bbf","Invoice":"#1f8a70","Lose":"#7f8c8d","Quotation (Data Lama)":"#b7aa94","Tanpa Quotation":"#d9d2c3"};
+  const g = {}; rows.forEach(r => { (g[r.st] = g[r.st] || {n:0,v:0}); g[r.st].n++; g[r.st].v += (r.st === "Invoice" ? r.ti : r.st === "Lose" ? r.loseValue : r.tq); });
+  const keys = order.filter(k => g[k]).concat(Object.keys(g).filter(k => order.indexOf(k) < 0));
+  const max = Math.max(1, ...keys.map(k => g[k].n));
+  return keys.map(k => `<div style="display:flex;align-items:center;gap:10px;margin:6px 0;font-size:12.5px;">
+    <div style="width:150px;flex:none;">${escapeHtml(k)}</div>
+    <div style="flex:1;background:rgba(128,128,128,.12);border-radius:4px;height:16px;"><div style="width:${Math.max(2,g[k].n/max*100)}%;height:100%;border-radius:4px;background:${colors[k]||"#999"};"></div></div>
+    <div style="width:150px;flex:none;text-align:right;"><b>${g[k].n.toLocaleString("id-ID")}</b> <span style="opacity:.7">${g[k].v ? "· " + fmtRpShort(g[k].v) : ""}</span></div></div>`).join("");
+}
+
 async function renderMhc(){
   const s = await fetchSheet("mhc").catch(() => null);
   const sOld = await loadMhcLegacy();
   if(!s && !sOld) throw new Error("Tab Machine Health Check tidak ditemukan");
-  let rowsRaw = mhcMergedRows(s, sOld, ["branch","date","technician","customer","brand","model","totalQuotation","totalInvoice","partsReason","serviceReason"]);
-  rowsRaw.forEach(r => { r.reasonForLose = r.legacy ? String(r.legacyReason || "").trim() : [r.partsReason ? "Parts: " + r.partsReason : "", r.serviceReason ? "Service: " + r.serviceReason : ""].filter(Boolean).join(" · "); });
-  const legacyCount = rowsRaw.filter(r => r.legacy).length;
-  rowsRaw.forEach(r => { r.branch = normalizeBranch(r.branch); });
-  const rowsAllDates = applyFilters(rowsRaw, null, "branch"); // untuk chart tren — tidak ikut filter tanggal
-  let rows = applyFilters(rowsRaw, "date", "branch"); // untuk KPI & tabel — ikut filter tanggal
-  rows.forEach(r => { r.hasQuotation = toNum(r.totalQuotation) > 0; r.hasInvoice = toNum(r.totalInvoice) > 0; });
+  const sParts = await fetchSheet("mhcParts").catch(() => null);
+  const rowsRaw = mhcMergedRows(s, sOld, MHC_FIELDS);
+  mhcPrepare(rowsRaw);
+  const legacyCount = rowsRaw.filter(r => r.old).length;
+  const aspireAll = rowsRaw.filter(r => !r.old).length;
+  const rowsAllDates = applyFilters(rowsRaw, null, "branch");
+  const rows = applyFilters(rowsRaw, "date", "branch");
 
   const total = rows.length;
-  const totalQuot = rows.reduce((a,r)=>a+toNum(r.totalQuotation),0);
-  const totalInv = rows.reduce((a,r)=>a+toNum(r.totalInvoice),0);
-  const quotCount = rows.filter(r=>r.hasQuotation).length;
-  const invCount = rows.filter(r=>r.hasInvoice).length;
-  const lost = rows.filter(r=>r.reasonForLose).length;
+  const aspireN = rows.filter(r => !r.old).length;
+  const quotRows = rows.filter(r => r.hasQ);
+  const totalQuot = rows.reduce((a,r)=>a+r.tq,0), totalInv = rows.reduce((a,r)=>a+r.ti,0);
+  const pqSum = rows.reduce((a,r)=>a+r.pq,0), sqSum = rows.reduce((a,r)=>a+r.sq,0);
+  const unsplitQ = rows.filter(r => !r.split).reduce((a,r)=>a+r.tq,0);
+  const invCount = rows.filter(r => r.isInv).length;
+  const openRows = rows.filter(r => r.isOpen);
+  const openVal = openRows.reduce((a,r)=>a+r.tq,0);
+  const loseRows = rows.filter(r => r.isLose);
+  const loseVal = loseRows.reduce((a,r)=>a+r.loseValue,0);
 
-  const byPeriod = groupCount(rowsAllDates, r=>periodKey(r.date));
+  // MHC per bulan (YTD), ditumpuk menurut sumber
   const periods = yearToDatePeriods();
-  const recentLost = topN(rows.filter(r=>r.reasonForLose), r=>r.date instanceof Date?r.date.getTime():0, 8);
+  const cntOld = {}, cntNew = {};
+  rowsAllDates.forEach(r => { const k = periodKey(r.date); if(!k) return; (r.old ? cntOld : cntNew)[k] = ((r.old ? cntOld : cntNew)[k] || 0) + 1; });
 
-  // Resume per Cabang
-  const mhcBranches = Array.from(new Set(rows.map(r=>r.branch).filter(Boolean))).sort();
-  const mhcResumeRows = mhcBranches.map(branch => {
-    const branchRows = rows.filter(r=>r.branch===branch);
-    const bMhc = branchRows.length;
-    const bQuot = branchRows.filter(r=>r.hasQuotation).length;
-    const bInv = branchRows.filter(r=>r.hasInvoice).length;
-    const conversionRate = bQuot ? Math.round(bInv/bQuot*100) : 0;
-    const effectivenessRate = bMhc ? Math.round(bQuot/bMhc*100) : 0;
-    return [escapeHtml(branch), bMhc.toLocaleString("id-ID"), bQuot.toLocaleString("id-ID"), bInv.toLocaleString("id-ID"), conversionRate+"%", effectivenessRate+"%"];
+  // Parts vs Service
+  const pvs = (label, q, qv, iv, lose, loseV) => [label, q.toLocaleString("id-ID"), mhcRp(qv), mhcRp(iv), mhcPct(iv, qv), lose.toLocaleString("id-ID"), mhcRp(loseV)];
+  const pRows = rows.filter(r => r.pq > 0), sRows = rows.filter(r => r.sq > 0);
+  const pLose = rows.filter(r => r.isLose && (r.loseType === "Parts" || r.loseType === "Parts & Service"));
+  const sLose = rows.filter(r => r.isLose && (r.loseType === "Service" || r.loseType === "Parts & Service"));
+  const unsplitRows = rows.filter(r => r.hasQ && !r.split);
+  const pvsRows = [
+    pvs("Parts", pRows.length, pqSum, rows.reduce((a,r)=>a+r.pi,0), pLose.length, pLose.reduce((a,r)=>a+(r.split?r.pq:0),0)),
+    pvs("Service", sRows.length, sqSum, rows.reduce((a,r)=>a+r.si,0), sLose.length, sLose.reduce((a,r)=>a+(r.split?r.sq:0),0)),
+  ];
+  if(unsplitRows.length) pvsRows.push(pvs("Belum dipisah (data lama)", unsplitRows.length, unsplitQ, unsplitRows.reduce((a,r)=>a+r.ti,0), unsplitRows.filter(r=>r.isLose).length, unsplitRows.filter(r=>r.isLose).reduce((a,r)=>a+r.loseValue,0)));
+
+  // Summary per cabang
+  const branches = Array.from(new Set(rows.map(r=>r.branch).filter(Boolean))).sort();
+  const branchRows = branches.map(b => {
+    const br = rows.filter(r => r.branch === b), q = br.filter(r=>r.hasQ).length, i = br.filter(r=>r.isInv).length;
+    return [escapeHtml(b), br.length.toLocaleString("id-ID"), q.toLocaleString("id-ID"), i.toLocaleString("id-ID"), br.filter(r=>r.isLose).length.toLocaleString("id-ID"),
+      mhcPct(i, q), mhcPct(q, br.length), br.filter(r=>r.isOpen).length.toLocaleString("id-ID")];
   });
 
+  // Follow-up list (hanya status open)
+  const fuAll = openRows.slice().sort((a,b) => {
+    const an = a.nextFu ? a.nextFu.getTime() : Infinity, bn = b.nextFu ? b.nextFu.getTime() : Infinity;
+    if(an !== bn) return an - bn;
+    return (a.date instanceof Date ? a.date.getTime() : 0) - (b.date instanceof Date ? b.date.getTime() : 0);
+  });
+  const red = t => `<span style="color:#c0392b;font-weight:600;">${t}</span>`;
+  const fuRows = fuAll.slice(0, 15).map(r => {
+    const nextTxt = r.nextFu ? fmtDate(r.nextFu) : "–";
+    return [escapeHtml(r.mhcNo || "–"), escapeHtml(r.branch), escapeHtml(r.customer), escapeHtml((r.brand||"") + " " + (r.model||"")), escapeHtml(r.st), mhcRp(r.tq),
+      r.aging == null ? "–" : (r.aging > 30 ? red(r.aging + " hari") : r.aging + " hari"),
+      r.lastFu ? fmtDate(r.lastFu) : "–", (r.nextFu && r.nextFu < new Date()) ? red(nextTxt) : nextTxt, (r.followUpCount || 0).toString()];
+  });
+
+  // Timeliness
+  const tl = rows.filter(r => r.submitDays != null);
+  const lateRows = tl.filter(r => r.submitDays > MHC_SUBMIT_SLA_DAYS);
+  const avgDays = tl.length ? (tl.reduce((a,r)=>a+Math.max(0,r.submitDays),0)/tl.length).toFixed(1) : null;
+  const lateReasons = groupCount(lateRows.filter(r=>r.submitLateReason), r => String(r.submitLateReason).trim());
+  const lateTop = Object.entries(lateReasons).sort((a,b)=>b[1]-a[1]).slice(0,4);
+
+  const loseTable = topN(loseRows, r => r.date instanceof Date ? r.date.getTime() : 0, 10)
+    .map(r => [escapeHtml(r.branch), escapeHtml(r.customer), escapeHtml((r.brand||"") + " " + (r.model||"")), fmtDate(r.date), escapeHtml(r.loseType), mhcRp(r.loseValue), escapeHtml(r.reasonForLose || "–")]);
+
+  /* ---------- Tahap 2 ---------- */
+  const note = `<span class="card-subtitle" style="font-weight:400;"> · data baru dari Aspire</span>`;
+
+  // Parts Recommendation
+  let partsHtml = "", partsExport = null;
+  if(sParts && sParts.rows){
+    const H = (sParts.cols || []).map(h => String(h==null?"":h).replace(/\s+/g," ").trim().toUpperCase());
+    const ix = n => H.indexOf(n);
+    const m = { mhcNo:ix("MHC NO"), branch:ix("BRANCH"), date:ix("DATE"), pn:ix("PARTS NUMBER"), desc:ix("DESCRIPTION"), qty:ix("QTY"), sb:ix("STOCK BRANCH"), so:ix("STOCK OTHER BRANCH"), found:ix("FOUND"), jdsPn:ix("JDS PARTS NUMBER"), jdsNote:ix("JDS NOTED") };
+    const g = (r,k) => m[k] >= 0 ? r[m[k]] : "";
+    let pr = sParts.rows.map(r => ({ mhcNo:g(r,"mhcNo"), branch:normalizeBranch(g(r,"branch")), date:g(r,"date"), pn:g(r,"pn"), desc:g(r,"desc"), qty:toNum(g(r,"qty")), sb:toNum(g(r,"sb")), so:String(g(r,"so")||"").trim(), found:String(g(r,"found")||"").trim(), jdsPn:g(r,"jdsPn"), jdsNote:g(r,"jdsNote") }))
+      .filter(r => r.pn || r.desc);
+    pr = applyFilters(pr, "date", "branch");
+    pr.forEach(r => {
+      const otherHas = /[1-9]\d*/.test(r.so);
+      r.avail = (r.sb >= r.qty && r.qty > 0) ? "Ada di cabang" : otherHas ? "Ada di cabang lain" : "Cari di JDS";
+      if(r.found.toLowerCase() === "tidak" && r.avail !== "Ada di cabang") r.avail = otherHas ? "Ada di cabang lain" : "Cari di JDS";
+    });
+    const cnt = k => pr.filter(r => r.avail === k).length;
+    const rank = { "Cari di JDS":0, "Ada di cabang lain":1, "Ada di cabang":2 };
+    const prSorted = pr.slice().sort((a,b) => rank[a.avail] - rank[b.avail] || (b.date instanceof Date ? b.date.getTime() : 0) - (a.date instanceof Date ? a.date.getTime() : 0));
+    const mhcWithParts = new Set(pr.map(r => r.mhcNo).filter(Boolean)).size;
+    partsHtml = `<div class="card-title" style="margin:18px 0 8px;">Parts Recommendation${note}</div>
+      <div class="kpi-row">
+        ${kpiCard("MHC dengan Rekomendasi Part", mhcWithParts.toLocaleString("id-ID"), pr.length.toLocaleString("id-ID") + " baris part", "neutral")}
+        ${kpiCard("Ada di Cabang", mhcPct(cnt("Ada di cabang"), pr.length), cnt("Ada di cabang") + " part", "good")}
+        ${kpiCard("Ada di Cabang Lain", mhcPct(cnt("Ada di cabang lain"), pr.length), cnt("Ada di cabang lain") + " part · perlu transfer", "neutral")}
+        ${kpiCard("Cari di JDS", mhcPct(cnt("Cari di JDS"), pr.length), cnt("Cari di JDS") + " part", cnt("Cari di JDS") ? "bad" : "good")}
+      </div>
+      ${tableWithExport("Daftar Part Rekomendasi (belum tersedia di cabang tampil lebih dulu)", ["MHC No","Cabang","Part Number","Deskripsi","Qty","Stok Cabang","Stok Cabang Lain","Ketersediaan","JDS Noted"],
+        prSorted.slice(0, 12).map(r => [escapeHtml(r.mhcNo), escapeHtml(r.branch), escapeHtml(r.pn), escapeHtml(r.desc), r.qty, r.sb, escapeHtml(r.so || "–"),
+          r.avail === "Cari di JDS" ? red(r.avail) : escapeHtml(r.avail), escapeHtml(String(r.jdsNote || "–"))]), "mhc-parts-export", pr.length)}`;
+    partsExport = () => [["MHC No","Tanggal","Cabang","Part Number","Deskripsi","Qty","Stok Cabang","Stok Cabang Lain","Ketersediaan","Ditemukan","JDS Part Number","JDS Noted"]]
+      .concat(prSorted.map(r => [r.mhcNo, exDate(r.date), r.branch, r.pn, r.desc, r.qty, r.sb, r.so, r.avail, r.found, r.jdsPn, r.jdsNote]));
+  } else {
+    partsHtml = `<div class="card-title" style="margin:18px 0 8px;">Parts Recommendation${note}</div>
+      <div class="card-shell"><div class="empty-note">Tab "MHC Parts Recommendation" belum bisa dibaca / belum ada datanya.</div></div>`;
+  }
+
+  // Inspection Findings (kolom checklist dicari dari header)
+  let findHtml = "";
+  if(s && s.cols){
+    const H = s.cols.map(h => String(h==null?"":h).replace(/\s+/g," ").trim().toUpperCase());
+    const endIdx = H.indexOf("SUMMARY REPORTS");
+    const items = [];
+    for(let i = 0; i < H.length - 1; i++){
+      if((endIdx < 0 || i < endIdx) && /^REMARKS \d+$/.test(H[i+1]) && H[i] && !/^REMARKS/.test(H[i])) items.push({ name: String(s.cols[i]).trim(), idx: i });
+    }
+    const aspRows = rows.filter(r => !r.old && r._r);
+    const stat = items.map(it => {
+      let good = 0, bad = 0;
+      aspRows.forEach(r => { const v = String(r._r[it.idx] == null ? "" : r._r[it.idx]).trim().toUpperCase(); if(v === "BAD") bad++; else if(v && v !== "N/A" && v !== "-") good++; });
+      return { name: it.name, bad, n: good + bad };
+    }).filter(x => x.n > 0).sort((a,b) => (b.bad/b.n) - (a.bad/a.n) || b.bad - a.bad).slice(0, 8);
+    findHtml = `<div class="card-title" style="margin:18px 0 8px;">Inspection Findings${note}</div>` +
+      (stat.length ? tableHtml("Komponen dengan temuan BAD tertinggi (Top 8)", ["Komponen","Jumlah BAD","Diperiksa (n)","% BAD"],
+        stat.map(x => [escapeHtml(x.name), x.bad, x.n, x.n < 5 ? mhcPct(x.bad, x.n) + ` <span style="opacity:.6">(data masih sedikit)</span>` : mhcPct(x.bad, x.n)]))
+        : `<div class="card-shell"><div class="empty-note">Belum ada hasil inspeksi dari Aspire pada rentang ini.</div></div>`);
+  }
+
+  // Input Compliance per teknisi (Aspire saja)
+  const asp = rows.filter(r => !r.old);
+  const techs = Array.from(new Set(asp.map(r => String(r.technician||"").trim()).filter(Boolean))).sort();
+  const compRows = techs.map(t => {
+    const tr = asp.filter(r => String(r.technician||"").trim() === t);
+    const pa = tr.filter(r => String(r.pssrAttend||"").trim()); const ya = pa.filter(r => String(r.pssrAttend).trim().toLowerCase() === "ya").length;
+    const sub = tr.filter(r => r.submitDays != null), late = sub.filter(r => r.submitDays > MHC_SUBMIT_SLA_DAYS).length;
+    return [escapeHtml(t), escapeHtml(Array.from(new Set(tr.map(r=>r.branch))).join(", ")), tr.length, mhcPct(tr.filter(r=>r.hasQ).length, tr.length), pa.length ? mhcPct(ya, pa.length) : "–", sub.length ? mhcPct(late, sub.length) : "–"];
+  });
+  const compHtml = `<div class="card-title" style="margin:18px 0 8px;">Input Compliance per Teknisi${note}</div>` +
+    tableHtml("Kelengkapan input MHC", ["Teknisi","Cabang","MHC","Quotation Rate","PSSR Hadir","Submit Telat"], compRows);
+
   pageBody.innerHTML = `
+    <div style="display:flex;justify-content:flex-end;margin:0 0 8px;"><button class="btn" id="mhc-export-all" style="padding:6px 12px;font-size:12px;">⬇️ Export Excel — Semua MHC dalam Filter (${total.toLocaleString("id-ID")} baris)</button></div>
     <div class="kpi-row">
-      ${kpiCard("Units Inspected", total.toLocaleString("id-ID"), "", "neutral")}
-      ${kpiCard("Total Quotation", fmtRpShort(totalQuot), quotCount.toLocaleString("id-ID") + " quotation", "neutral")}
-      ${kpiCard("Total Invoice (Conversion)", fmtRpShort(totalInv), invCount.toLocaleString("id-ID") + " invoice · " + (totalQuot?Math.round(totalInv/totalQuot*100)+"% konversi":"0% konversi"), "good")}
-      ${kpiCard("Cancelled/Lost Quotations", lost.toLocaleString("id-ID"), "", "bad")}
+      ${kpiCard("Units Inspected", total.toLocaleString("id-ID"), aspireN ? aspireN.toLocaleString("id-ID") + " dari Aspire" : "semua data lama", "neutral")}
+      ${kpiCard("Quotation Rate", mhcPct(quotRows.length, total), quotRows.length.toLocaleString("id-ID") + " unit ada quotation", "neutral")}
+      ${kpiCard("Total Quotation", fmtRpShort(totalQuot), (pqSum || sqSum) ? "Parts " + fmtRpShort(pqSum) + " · Service " + fmtRpShort(sqSum) + (unsplitQ ? " · +" + fmtRpShort(unsplitQ) + " belum dipisah" : "") : "Parts/Service belum dipisah", "neutral")}
+      ${kpiCard("Total Invoice (Conversion)", fmtRpShort(totalInv), invCount.toLocaleString("id-ID") + " invoice · " + (totalQuot ? Math.round(totalInv/totalQuot*100) : 0) + "% konversi", "good")}
+      ${kpiCard("Open Pipeline", fmtRpShort(openVal), openRows.length.toLocaleString("id-ID") + " MHC perlu ditindaklanjuti", openRows.length ? "bad" : "good")}
+      ${kpiCard("Lose", loseRows.length.toLocaleString("id-ID"), loseVal ? fmtRpShort(loseVal) + " nilai hilang" : "", "bad")}
     </div>
-    ${legacyCount ? `<div class="card-subtitle" style="margin:-4px 0 10px;">Riwayat MHC sebelum aplikasi input baru ikut dihitung dari tab "Machine Health Check (Lama)" (${legacyCount.toLocaleString("id-ID")} baris). Data baru dibaca dari tab Machine Health Check.</div>` : ""}
+    <div class="card-subtitle" style="margin:-4px 0 10px;">Data MHC: ${legacyCount.toLocaleString("id-ID")} baris data lama + ${aspireAll.toLocaleString("id-ID")} baris dari Aspire (Aspire dihitung sejak tab Machine Health Check baru dipakai). Status data lama diturunkan dari nilai quotation/invoice, jadi tidak masuk Open Pipeline.</div>
     <div class="charts-row">
-      ${chartCardShell("chart-mhc-trend", "MHC Count per Month")}
-      ${chartCardShell("chart-mhc-value", "Quotation vs Invoice")}
+      <div class="card-shell"><div class="card-title">MHC Pipeline</div>${mhcPipelineBars(rows) || '<div class="empty-note">Belum ada data.</div>'}</div>
+      ${chartCardShell("chart-mhc-trend", "MHC Count per Month (data lama vs Aspire)")}
     </div>
-    ${tableHtml("Summary per Branch", ["Branch","Total MHC/Unit","Total Quotation","Total Invoice","Convertion Rate","Effectifness Rate"], mhcResumeRows)}
-    ${tableHtml("Cancelled (Lost) Quotations", ["Branch","Customer","Brand/Model","Date","Reason"],
-      recentLost.map(r=>[escapeHtml(r.branch), escapeHtml(r.customer), escapeHtml(r.brand)+" "+escapeHtml(r.model), fmtDate(r.date), escapeHtml(r.reasonForLose)]))}
+    ${tableHtml("Parts vs Service", ["Tipe","Jml Quotation","Nilai Quotation","Nilai Invoice","Konversi","Jml Lose","Nilai Lose"], pvsRows)}
+    ${tableHtml("Summary per Branch", ["Branch","MHC","Quotation","Invoice","Lose","Conversion Rate","Effectiveness Rate","Open Follow Up"], branchRows)}
+    ${tableWithExport("Follow-Up List (MHC Open) — 15 teratas", ["MHC No","Branch","Customer","Unit","Status","Nilai","Quotation Aging","Last Follow Up","Next Follow Up","Jml FU"], fuRows, "mhc-fu-export", fuAll.length)}
+    <div class="card-shell"><div class="card-title">Quotation Timeliness${note}</div>
+      ${tl.length ? `<div class="kpi-row">
+        ${kpiCard("Rata-rata MHC → Submit", avgDays + " hari", tl.length + " quotation terukur", "neutral")}
+        ${kpiCard("Terlambat (> " + MHC_SUBMIT_SLA_DAYS + " hari)", mhcPct(lateRows.length, tl.length), lateRows.length + " dari " + tl.length, lateRows.length ? "bad" : "good")}
+      </div>
+      ${lateTop.length ? `<div style="font-size:12.5px;"><b>Alasan terlambat terbanyak:</b><ul style="margin:4px 0 0 18px;">${lateTop.map(([k,v]) => `<li>${escapeHtml(k)} — ${v}×</li>`).join("")}</ul></div>` : ""}`
+      : `<div class="empty-note">Belum ada quotation dengan tanggal submit dari Aspire pada rentang ini.</div>`}
+    </div>
+    ${tableWithExport("Lose — 10 terbaru", ["Branch","Customer","Unit","Tanggal","Tipe","Nilai","Alasan"], loseTable, "mhc-lose-export", loseRows.length)}
+    ${partsHtml}
+    ${findHtml}
+    ${compHtml}
   `;
-  drawLine("chart-mhc-trend", periods.map(periodLabel), [{label:"Unit", data:periods.map(p=>byPeriod[p]||0), color:COLORS.teal}]);
-  drawBar("chart-mhc-value", ["Total"], [
-    {label:"Quotation", data:[totalQuot], color:COLORS.gold},
-    {label:"Invoice", data:[totalInv], color:COLORS.teal},
-  ]);
+  drawBar("chart-mhc-trend", periods.map(periodLabel), [
+    {label:"Data lama", data:periods.map(p=>cntOld[p]||0), color:"#b7aa94"},
+    {label:"Aspire", data:periods.map(p=>cntNew[p]||0), color:COLORS.teal},
+  ], { stacked:true });
+  wireExportBtn("mhc-export-all", "MHC", "MHC", () => [MHC_EXPORT_HEAD].concat(exByDateDesc(rows).map(mhcExportRow)));
+  wireExportBtn("mhc-fu-export", "MHC_FollowUp", "Follow Up", () => [MHC_EXPORT_HEAD].concat(fuAll.map(mhcExportRow)));
+  wireExportBtn("mhc-lose-export", "MHC_Lose", "Lose", () => [MHC_EXPORT_HEAD].concat(exByDateDesc(loseRows).map(mhcExportRow)));
+  if(partsExport) wireExportBtn("mhc-parts-export", "MHC_Parts_Recommendation", "Parts Recommendation", partsExport);
 }
 
 /* ============================================================== *
