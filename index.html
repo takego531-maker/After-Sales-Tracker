@@ -349,7 +349,7 @@ function fmtRefreshInterval(ms){
   const min = Math.round(sec/60);
   return min + " menit";
 }
-const BUILD_TAG = "build-2026-12-02-02"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
+const BUILD_TAG = "build-2026-12-02-03"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
 document.title = "[" + BUILD_TAG + "] After Sales Tracker"; // supaya kelihatan di tab browser, tidak mungkin kelewat
 
 /* Nama tab di Google Sheet — harus persis sama dengan hasil import xlsx */
@@ -1782,12 +1782,29 @@ async function renderQuotation(){
       ${chartCardShell("chart-q-trend", "Quotation Value per Month")}
     </div>
     ${tableHtml("Summary per Branch", ["Branch","Quotation Won","Quotation Lost","Quotation Open","Total Quotation"], qResumeRows)}
-    ${tableHtml("Latest Quotations", ["No","Date","Customer","Branch","Value","Status"],
-      recent.map(r=>[r.no, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), fmtRp(toNum(r.value)), escapeHtml(statusLabel(r))]))}
+    ${(() => {
+      const html = tableHtml("Latest Quotations", ["No","Date","Customer","Branch","Value","Status"],
+        recent.map(r=>[r.no, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), fmtRp(toNum(r.value)), escapeHtml(statusLabel(r))]));
+      if(!rows.length) return html;
+      const head = `<div class="card-title-row" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+        <div class="card-title" style="margin:0;">Latest Quotations</div>
+        <button class="btn" id="quotation-export" style="padding:6px 12px;font-size:12px;">⬇️ Export Excel — All Quotations in Filter (${rows.length.toLocaleString("id-ID")} rows)</button>
+      </div>`;
+      return html.replace('<div class="card-title">Latest Quotations</div>', () => head);
+    })()}
     ${hasInvoiceData ? tableHtml("Stale Quotations (Open > 60 days, no Invoice yet)", ["No","Date","Customer","Branch","Value","Age (days)"],
       stalledSorted.map(r=>[r.no, fmtDate(r.date), escapeHtml(r.customer), escapeHtml(r.branch), fmtRp(toNum(r.value)), Math.round((now-r.date)/86400000)])) : ""}
     ${!hasInvoiceData ? '<div class="empty-note">Win Rate & Lead Time akan otomatis terisi begitu kolom Remarks di Sales Invoice diisi format "Based On Sales Quotations &lt;nomor&gt;." (lihat pola yang sudah kamu buat).</div>' : ""}
   `;
+  const quotationExportBtn = document.getElementById("quotation-export");
+  if(quotationExportBtn) quotationExportBtn.addEventListener("click", () => {
+    const rowsX = [["No","Date","Customer","Branch","Sales Type","Due Date","Value (excl. PPN)","Status","Invoice Date"]];
+    rows.slice().sort((a,b) => (b.date instanceof Date ? b.date.getTime() : 0) - (a.date instanceof Date ? a.date.getTime() : 0))
+      .forEach(r => rowsX.push([r.no, fmtDate(r.date), r.customer, r.branch, r.salesType || "", r.dueDate instanceof Date ? fmtDate(r.dueDate) : (r.dueDate || ""),
+        Math.round(toNum(r.value)), statusLabel(r), r.invoiceDate instanceof Date ? fmtDate(r.invoiceDate) : ""]));
+    rowsX.push(["TOTAL","","","","","", Math.round(rows.reduce((a,r)=>a+toNum(r.value),0)), "", ""]);
+    ctDownloadExcel("Quotations_" + currentCompany + "_" + (globalFilters.dateFrom ? periodKey(globalFilters.dateFrom) : "start") + "_to_" + (globalFilters.dateTo ? periodKey(globalFilters.dateTo) : "now") + ".xlsx", "Quotations", rowsX);
+  });
   if(hasInvoiceData){
     drawPie("chart-q-status", ["Won","Lost","Open"], [wonCount, lostCount, openCount], [COLORS.green, COLORS.red, COLORS.gold]);
   }else{
