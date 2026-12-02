@@ -171,6 +171,27 @@
 
   #overlay{position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:30;display:none;}
 
+
+  /* ---------------- Sales Trend ---------------- */
+  .st-bar{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:14px;font-size:12.5px;}
+  .st-bar label{font-weight:600;color:var(--ink-soft);margin-right:6px;}
+  .st-bar input[type=text]{padding:6px 10px;border-radius:8px;border:1px solid var(--gridline);font-size:12.5px;font-family:inherit;background:var(--card);color:var(--ink);min-width:200px;}
+  .st-seg{display:inline-flex;border:1px solid var(--gridline);border-radius:8px;overflow:hidden;}
+  .st-seg button{padding:5px 12px;border:0;background:var(--card);color:var(--ink);font-family:inherit;font-size:12.5px;cursor:pointer;}
+  .st-seg button.on{background:var(--teal);color:#fff;}
+  table.st-table{border-collapse:collapse;width:100%;font-size:12.4px;}
+  table.st-table th{text-align:left;padding:8px 9px;color:var(--ink-soft);font-size:11.3px;border-bottom:2px solid var(--gridline);white-space:nowrap;position:sticky;top:0;background:var(--card);z-index:2;}
+  table.st-table td{padding:6px 9px;border-bottom:1px solid var(--gridline);white-space:nowrap;}
+  table.st-table tr.st-first td{border-top:2px solid var(--gridline);}
+  table.st-table .num{text-align:right;font-variant-numeric:tabular-nums;}
+  table.st-table td.st-cust{font-weight:700;white-space:normal;min-width:150px;vertical-align:top;}
+  table.st-table td.st-doc{font-weight:600;}
+  table.st-table td.st-co{background:rgba(230,179,87,.14);font-weight:600;}
+  .st-na{color:var(--ink-soft);opacity:.6;font-weight:400;}
+  table.st-table td.st-auto{white-space:normal;min-width:200px;max-width:260px;font-size:12px;line-height:1.4;vertical-align:top;}
+  table.st-table td.st-auto.flag{color:var(--bad);font-weight:600;}
+  table.st-table td.st-uio{vertical-align:top;}
+
   /* ---------------- Customer Trend ---------------- */
   .ct-filter-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;font-size:12.5px;align-items:center;}
   .ct-filter-row label{font-weight:600;color:var(--ink-soft);margin-right:6px;}
@@ -328,7 +349,7 @@ function fmtRefreshInterval(ms){
   const min = Math.round(sec/60);
   return min + " menit";
 }
-const BUILD_TAG = "build-2026-12-01-01"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
+const BUILD_TAG = "build-2026-12-02-01"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
 document.title = "[" + BUILD_TAG + "] After Sales Tracker"; // supaya kelihatan di tab browser, tidak mungkin kelewat
 
 /* Nama tab di Google Sheet — harus persis sama dengan hasil import xlsx */
@@ -992,7 +1013,10 @@ const MENU = [
     { key:"service.overhaul", label:"Engine & Transmission Overhaul" },
   ]},
   { key:"population", label:"Machine Population", icon:"🚜" },
-  { key:"customerTrend", label:"Customer Trend", icon:"📈" },
+  { key:"trend", label:"Trend Analysis", icon:"📈", children:[
+    { key:"trend.sales", label:"Sales Trend" },
+    { key:"trend.customer", label:"Customer Trend" },
+  ]},
   { key:"customerCoverage", label:"Coverage Customer", icon:"🗺" },
   { key:"otherIncome", label:"Other Income", icon:"💷" },
 ];
@@ -1020,12 +1044,13 @@ const PAGE_TITLES = {
   "service.wip": ["Work In Progress", "Jobs in progress"],
   "service.overhaul": ["Engine & Transmission Overhaul", "Major component rebuild"],
   "population": ["Machine Population", "Customer unit population"],
-  "customerTrend": ["Customer Trend", "Purchase trend per customer"],
+  "trend.sales": ["Sales Trend", "Quotation, PO, Delivery Order and Invoice value per customer"],
+  "trend.customer": ["Customer Trend", "Customer status and purchase trend per customer"],
   "customerCoverage": ["Coverage Customer", "Covered customers per branch, per month"],
 };
 
 let currentPage = "dashboard";
-let expandedGroups = { parts: true };
+let expandedGroups = { parts: true, trend: true };
 
 /* ============================================================== *
  *  Sidebar rendering                                               *
@@ -3662,6 +3687,232 @@ function ctAppendLongTermTrend(note, invoiceYearMap, quotationYearMap, years){
   return { text: (note.text === "-" ? "" : note.text) + extra, flag: note.flag || extra.includes("⚠️") };
 }
 
+
+/* ============================================================== *
+ *  TREND ANALYSIS > SALES TREND                                    *
+ *  Per Customer: Quotation, PO (Sales Order), Delivery Order,      *
+ *  Invoice — Yearly & Monthly, Growth, Average, Carry Over (PO/DO),*
+ *  Auto Remarks. Nilai tanpa PPN. Tidak ikut filter tanggal.       *
+ * ============================================================== */
+const salesTrendState = { view:"monthly", metric:"value", q:"", showAll:false };
+const ST_DOCS = ["Quotation","PO","Delivery Order","Invoice"];
+const ST_DOC_COLORS = [COLORS.gold, COLORS.teal, COLORS.blue, COLORS.red];
+
+async function renderSalesTrend(){
+  const [quoS, ordS, delS, invS, popS, aliasMap] = await Promise.all([
+    fetchSheet("quotations").catch(()=>null), fetchSheet("orders").catch(()=>null),
+    fetchSheet("deliveries").catch(()=>null), fetchSheet("invoices").catch(()=>null),
+    fetchSheet("population").catch(()=>null), getCustomerAliasMap(),
+  ]);
+  const mk = (sheet, map, keep) => sheet ? rowsToObjects(sheet, map).filter(keep) : [];
+  const keepDoc = r => r.no || r.date instanceof Date;
+  let quo = mk(quoS, { no:0, date:1, customer:2, branch:7, value:12 }, keepDoc);
+  let ord = mk(ordS, { no:0, date:1, customer:2, status:7, value:8, branch:9, invStatus:11 }, keepDoc);
+  let del = mk(delS, { no:0, date:1, customer:2, branch:3, status:6, value:8 }, keepDoc);
+  let inv = mk(invS, { branch:0, invoice:1, date:2, customer:3, value:7, remarks:6 }, r => r.invoice || r.date instanceof Date);
+  if(currentCompany === "IKE" && !quo.length && !ord.length && !del.length && !inv.length){
+    pageBody.innerHTML = noIkeDataBanner("Sales Trend"); return;
+  }
+  quo.forEach(r => { r.value = toNum(r.value) / 1.11; }); // nilai di sheet termasuk PPN 11% — dinetkan biar sebanding dengan Invoice
+  ord.forEach(r => { r.value = toNum(r.value) / 1.11; });
+  del.forEach(r => { r.value = toNum(r.value) / 1.11; });
+  inv.forEach(r => { r.value = toNum(r.value); });
+  // Status "sudah ditagih" untuk PO & DO — pola sama dengan halaman Purchase Order / Delivery Order
+  const invoicedSO = new Set(), invoicedDO = new Set();
+  inv.forEach(r => {
+    extractRefs(r.remarks, "Sales Orders").forEach(x => { if(x) invoicedSO.add(String(x).trim()); });
+    extractRefs(r.remarks, "Deliveries").forEach(x => { if(x) invoicedDO.add(String(x).trim()); });
+  });
+  ord.forEach(r => { r.invoiced = invoicedSO.has(String(r.no ?? "").trim()) || /^fully invoiced$/i.test(String(r.invStatus||"").trim()); });
+  del.forEach(r => { r.invoiced = invoicedDO.has(String(r.no ?? "").trim()); });
+  [quo, ord, del, inv].forEach(a => applyCustomerAlias(a, aliasMap));
+  quo = ctFilterBranch(quo); ord = ctFilterBranch(ord); del = ctFilterBranch(del); inv = ctFilterBranch(inv);
+  const docRows = [quo, ord, del, inv];
+
+  // Machine UIO = jumlah unit aktif per Customer (sama dengan Customer Trend)
+  const uio = {};
+  if(popS){
+    let pop = rowsToObjects(popS, { customer:7, branch:6, snUnit:3, status:15 }).filter(r => r.snUnit);
+    applyCustomerAlias(pop, aliasMap);
+    ctFilterBranch(pop).forEach(r => {
+      if(unitStatusCategory(r.status) !== "active") return;
+      const k = normalizeCustomerKey(r.customer); if(k) uio[k] = (uio[k]||0) + 1;
+    });
+  }
+
+  const now = new Date();
+  const curY = now.getFullYear(), curM = now.getMonth(), curD = now.getDate();
+  const monthStart = new Date(curY, curM, 1);
+  // 12 bulan terakhir yang SUDAH penuh (bulan berjalan tidak dihitung)
+  const months = [];
+  for(let i = 12; i >= 1; i--){ const d = new Date(curY, curM - i, 1); months.push({ key: periodKey(d), label: MONTH_ORDER[d.getMonth()] + (d.getMonth()===0 || i===12 ? " " + String(d.getFullYear()).slice(2) : ""), start: d }); }
+  const windowStart = months[0].start;
+  const allYears = [];
+  docRows.forEach(a => a.forEach(r => { if(r.date instanceof Date && !isNaN(r.date)) allYears.push(r.date.getFullYear()); }));
+  const minYear = allYears.length ? Math.max(Math.min(...allYears), curY - 3) : curY;
+  const years = []; for(let y = minYear; y <= curY; y++) years.push(y);
+
+  // Agregasi per Customer
+  const cust = {};
+  const getC = (name) => {
+    const k = normalizeCustomerKey(name); if(!k) return null;
+    if(!cust[k]) cust[k] = { key:k, name:String(name).trim(), uio: uio[k]||0,
+      y:ST_DOCS.map(()=>({})), ytd:ST_DOCS.map(()=>[0,0,0,0]), // [val,cnt] tahun ini s/d hari ini, [val,cnt] tahun lalu periode sama
+      m:ST_DOCS.map(()=>({})), co:[0,0,0,0] };
+    return cust[k];
+  };
+  docRows.forEach((rows, di) => rows.forEach(r => {
+    const d = r.date; if(!(d instanceof Date) || isNaN(d)) return;
+    const c = getC(r.customer); if(!c) return;
+    const v = toNum(r.value), y = d.getFullYear(), pk = periodKey(d);
+    const ye = c.y[di][y] || (c.y[di][y] = [0,0]); ye[0] += v; ye[1] += 1;
+    const me = c.m[di][pk] || (c.m[di][pk] = [0,0]); me[0] += v; me[1] += 1;
+    const beforeCut = d.getMonth() < curM || (d.getMonth() === curM && d.getDate() <= curD);
+    if(beforeCut){ if(y === curY){ c.ytd[di][0] += v; c.ytd[di][1] += 1; } else if(y === curY - 1){ c.ytd[di][2] += v; c.ytd[di][3] += 1; } }
+    // Carry Over: PO / DO bulan-bulan sebelumnya (dalam jendela 12 bulan) yang belum ditagih dan tidak dibatalkan
+    if((di === 1 || di === 2) && d >= windowStart && d < monthStart && !r.invoiced && !/cancel/i.test(String(r.status||""))){ c.co[di] += v; }
+  }));
+  const list = Object.values(cust);
+  const mi = salesTrendState.metric === "count" ? 1 : 0;
+  const val = (e) => e ? e[mi] : 0;
+  const mv = (c, di, i) => val(c.m[di][months[i].key]);
+  const sumM = (c, di, a, b) => { let t = 0; for(let i = a; i < b; i++) t += val(c.m[di][months[i].key]); return t; };
+  const growth = (a, b) => (b > 0 ? (a / b - 1) * 100 : (a > 0 ? Infinity : null));
+  // Auto Remarks — selalu dari nilai Rupiah, apa pun pilihan Value/Doc Count
+  const rv = (c, di, a, b) => { let t = 0; for(let i = a; i < b; i++){ const e = c.m[di][months[i].key]; t += e ? e[0] : 0; } return t; };
+  list.forEach(c => {
+    c.invLast12 = rv(c, 3, 0, 12);
+    const any6 = [0,1,2,3].reduce((a, di) => a + rv(c, di, 6, 12), 0);
+    const curMonthAct = [0,1,2,3].reduce((a, di) => a + val0(c.m[di][periodKey(now)]), 0);
+    const inv3 = rv(c, 3, 9, 12), invPrev3 = rv(c, 3, 6, 9), quo3 = rv(c, 0, 9, 12);
+    let txt, flag = false;
+    if(any6 + curMonthAct <= 0){ txt = "Tidak ada transaksi 6 bulan terakhir"; flag = true; }
+    else if(quo3 > 0 && inv3 <= 0){ txt = "Ada Quotation, belum ada Invoice (3 bulan terakhir)"; flag = true; }
+    else {
+      const g = growth(inv3, invPrev3);
+      if(g === Infinity) txt = "Invoice baru mulai (3 bulan terakhir)";
+      else if(g != null && g > 10) txt = "Invoice naik " + Math.round(g) + "% (3 bln terakhir)";
+      else if(g != null && g < -10){ txt = "Invoice turun " + Math.round(Math.abs(g)) + "% (3 bln terakhir)"; flag = true; }
+      else txt = "Stabil";
+    }
+    const co = c.co[1] + c.co[2];
+    if(co > 0) txt += ". Carry over " + fmtRpShort(co) + " belum ditagih";
+    c.remark = txt; c.remarkFlag = flag;
+  });
+  function val0(e){ return e ? e[0] : 0; }
+  list.sort((a,b) => b.invLast12 - a.invLast12 || b.name.localeCompare(a.name));
+
+  // KPI & grafik — seluruh Customer (setelah filter Branch)
+  const ytdInv = list.reduce((a,c)=>a+c.ytd[3][0],0), spInv = list.reduce((a,c)=>a+c.ytd[3][2],0);
+  const gInv = growth(ytdInv, spInv);
+  const coAll = list.reduce((a,c)=>a+c.co[1]+c.co[2],0);
+  const lineSeries = ST_DOCS.map((d, di) => ({ label:d, color:ST_DOC_COLORS[di],
+    data: months.map((m, i) => list.reduce((a,c)=>a+mv(c,di,i),0)) }));
+
+  const st = salesTrendState;
+  const q = st.q.trim().toLowerCase();
+  const matched = q ? list.filter(c => c.name.toLowerCase().includes(q)) : list;
+  const shown = (q || st.showAll) ? matched : matched.slice(0, 50);
+  const metricNote = st.metric === "count" ? "jumlah dokumen" : "nilai Rp juta, tanpa PPN";
+
+  const fv = (v) => {
+    if(!v) return "–";
+    if(st.metric === "count") return Math.round(v).toLocaleString("id-ID");
+    const j = v / 1e6; return (Math.abs(j) >= 100 ? Math.round(j) : Math.round(j*10)/10).toLocaleString("id-ID");
+  };
+  const gpill = (g) => {
+    if(g == null) return '<span class="badge badge-stable badge-sm">n/a</span>';
+    if(g === Infinity) return '<span class="badge badge-new badge-sm">baru</span>';
+    const cls = g > 10 ? "badge-up" : (g < -10 ? "badge-down" : "badge-stable");
+    return `<span class="badge ${cls} badge-sm">${g>0?"▲":(g<0?"▼":"")} ${Math.abs(Math.round(g))}%</span>`;
+  };
+  const yearsFull = years.filter(y => y < curY);
+  const rowsFor = (c) => ST_DOCS.map((d, di) => {
+    const first = di === 0;
+    let h = `<tr class="${first?"st-first":""}">`;
+    if(first) h += `<td rowspan="4" class="st-cust">${escapeHtml(c.name)}</td><td rowspan="4" class="num st-uio">${c.uio||"–"}</td>`;
+    h += `<td class="st-doc" style="color:${ST_DOC_COLORS[di]}">${d}</td>`;
+    if(st.view === "yearly"){
+      years.forEach(y => {
+        if(y === curY) h += `<td class="num"><b>${fv(st.metric==="count"?c.ytd[di][1]:c.ytd[di][0])}</b></td>`;
+        else h += `<td class="num">${fv(val(c.y[di][y]))}</td>`;
+      });
+      const cur = st.metric==="count"?c.ytd[di][1]:c.ytd[di][0], sp = st.metric==="count"?c.ytd[di][3]:c.ytd[di][2];
+      const avg = yearsFull.length ? yearsFull.reduce((a,y)=>a+val(c.y[di][y]),0)/yearsFull.length : 0;
+      h += `<td>${gpill(growth(cur, sp))}</td><td class="num">${fv(avg)}</td>`;
+    }else{
+      months.forEach((m,i) => { h += `<td class="num">${fv(mv(c,di,i))}</td>`; });
+      h += `<td>${gpill(growth(sumM(c,di,9,12), sumM(c,di,6,9)))}</td><td class="num">${fv(sumM(c,di,0,12)/12)}</td>`;
+      h += (di === 1 || di === 2) ? `<td class="num st-co">${c.co[di] ? fmtRpShort(c.co[di]) : "–"}</td>` : `<td class="num"><span class="st-na">n/a</span></td>`;
+    }
+    if(first) h += `<td rowspan="4" class="st-auto ${c.remarkFlag?"flag":""}">${escapeHtml(c.remark)}</td>`;
+    return h + "</tr>";
+  }).join("");
+  const headCols = st.view === "yearly"
+    ? years.map(y => `<th class="num">${y === curY ? y + " YTD" : y}</th>`).join("") + `<th>Growth</th><th class="num">Avg/Year</th>`
+    : months.map(m => `<th class="num">${m.label}</th>`).join("") + `<th>Growth</th><th class="num">Avg/Month</th><th class="num">Carry Over</th>`;
+  const tableTitle = st.view === "yearly" ? "Yearly" : "Monthly — Last 12 Months";
+  const tableSub = st.view === "yearly"
+    ? `${curY} YTD = 1 Jan sampai hari ini (belum setahun penuh). Growth = ${curY} YTD dibanding periode yang sama ${curY-1}. Avg/Year hanya dari tahun penuh.`
+    : `Growth = 3 bulan terakhir dibanding 3 bulan sebelumnya. Carry Over = PO/DO dalam 12 bulan terakhir sebelum bulan ini yang sampai hari ini belum menjadi Invoice.`;
+
+  pageBody.innerHTML = `
+    <div class="st-bar">
+      <span><label>Customer</label><input type="text" id="st-search" placeholder="Search customer…" value="${escapeHtml(st.q)}"></span>
+      <span><label>Show</label><span class="st-seg"><button data-m="value" class="${st.metric==="value"?"on":""}">Value (Rp)</button><button data-m="count" class="${st.metric==="count"?"on":""}">Doc Count</button></span></span>
+      <span><label>View</label><span class="st-seg"><button data-v="yearly" class="${st.view==="yearly"?"on":""}">Yearly</button><button data-v="monthly" class="${st.view==="monthly"?"on":""}">Monthly</button></span></span>
+      <button class="btn" id="st-export" style="padding:6px 12px;font-size:12px;margin-left:auto;">⬇️ Export Excel — All Customers (${list.length.toLocaleString("id-ID")})</button>
+    </div>
+    <div class="kpi-row">
+      ${kpiCard("Customers", list.length.toLocaleString("id-ID"), (q ? matched.length + " cocok pencarian" : (shown.length < list.length ? "tampil " + shown.length + " teratas menurut Invoice" : "semua tampil")), "neutral")}
+      ${kpiCard("Invoice YTD " + curY, fmtRpShort(ytdInv), "1 Jan s/d hari ini, tanpa PPN", "neutral")}
+      ${kpiCard("Growth vs Same Period " + (curY-1), gInv==null?"n/a":(gInv===Infinity?"baru":(gInv>=0?"▲ ":"▼ ")+Math.abs(Math.round(gInv))+"%"), "Invoice " + curY + " YTD vs " + (curY-1) + " periode sama", gInv!=null && gInv!==Infinity && gInv<0 ? "bad":"good")}
+      ${kpiCard("Carry Over (PO + DO)", fmtRpShort(coAll), "belum jadi Invoice, per hari ini", coAll>0?"bad":"good")}
+    </div>
+    <div class="charts-row">${chartCardShell("chart-st-trend", "Document Trend — Last 12 Months (all customers, " + metricNote + ")")}</div>
+    <div class="card-shell">
+      <div class="card-title">${tableTitle} <span style="font-weight:400;color:var(--ink-soft);font-size:12px;">(${metricNote})</span></div>
+      <div class="card-subtitle">${tableSub}</div>
+      <div class="ct-table-scroll-y"><table class="st-table"><thead><tr><th>Customer</th><th>Machine UIO</th><th>Document</th>${headCols}<th>Auto Remarks</th></tr></thead>
+      <tbody id="st-body">${shown.length ? shown.map(rowsFor).join("") : `<tr><td colspan="30" class="empty-note">Tidak ada Customer yang cocok.</td></tr>`}</tbody></table></div>
+      ${(!q && !st.showAll && matched.length > 50) ? `<div style="margin-top:10px;"><button class="btn" id="st-showall" style="padding:6px 12px;font-size:12px;">Tampilkan semua ${matched.length.toLocaleString("id-ID")} customer</button></div>` : ""}
+    </div>
+    <div class="empty-note">Catatan: halaman ini tidak ikut filter tanggal (hanya Company dan Branch). Jangan menjumlahkan nilai antar jenis dokumen — satu pekerjaan bisa muncul sebagai PO dan DO sekaligus. Carry Over bersifat "per hari ini" karena sheet hanya menyimpan status terkini; status "sudah ditagih" dibaca dari referensi "Based On" di Remarks Invoice (dan status Fully Invoiced dari Odoo untuk Sales Order), jadi dokumen yang Remarks Invoice-nya tidak memuat referensi akan tetap terhitung belum ditagih. Machine UIO = jumlah unit aktif di Machine Population. Auto Remarks dibuat otomatis dari aturan tetap (Invoice 3 bulan terakhir vs 3 bulan sebelumnya, batas ±10%), bukan penilaian manual.</div>`;
+
+  drawLine("chart-st-trend", months.map(m=>m.label), lineSeries);
+  pageBody.querySelectorAll("[data-m]").forEach(b => b.addEventListener("click", () => { st.metric = b.dataset.m; renderSalesTrend(); }));
+  pageBody.querySelectorAll("[data-v]").forEach(b => b.addEventListener("click", () => { st.view = b.dataset.v; renderSalesTrend(); }));
+  const sa = document.getElementById("st-showall"); if(sa) sa.addEventListener("click", () => { st.showAll = true; renderSalesTrend(); });
+  const se = document.getElementById("st-search");
+  if(se){
+    let t = null;
+    se.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { st.q = se.value; renderSalesTrend().then(() => { const n = document.getElementById("st-search"); if(n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }); }, 350); });
+  }
+  const ex = document.getElementById("st-export");
+  if(ex) ex.addEventListener("click", () => {
+    const head = ["Customer","Machine UIO","Document"];
+    const wb = st.view === "yearly" ? years.map(y => y === curY ? y + " YTD" : String(y)).concat(["Growth %", "Avg/Year"])
+      : months.map(m => m.label).concat(["Growth % (3 mo vs prev 3 mo)", "Avg/Month", "Carry Over (Rp)"]);
+    const rowsX = [head.concat(wb, ["Auto Remarks"])];
+    list.forEach(c => ST_DOCS.forEach((d, di) => {
+      const r = [di === 0 ? c.name : "", di === 0 ? (c.uio||0) : "", d];
+      if(st.view === "yearly"){
+        years.forEach(y => r.push(y === curY ? (st.metric==="count"?c.ytd[di][1]:c.ytd[di][0]) : val(c.y[di][y])));
+        const cur = st.metric==="count"?c.ytd[di][1]:c.ytd[di][0], sp = st.metric==="count"?c.ytd[di][3]:c.ytd[di][2];
+        const g = growth(cur, sp);
+        r.push(g==null?"":(g===Infinity?"new":Math.round(g*10)/10), yearsFull.length ? Math.round(yearsFull.reduce((a,y)=>a+val(c.y[di][y]),0)/yearsFull.length) : 0);
+      }else{
+        months.forEach((m,i) => r.push(mv(c,di,i)));
+        const g = growth(sumM(c,di,9,12), sumM(c,di,6,9));
+        r.push(g==null?"":(g===Infinity?"new":Math.round(g*10)/10), Math.round(sumM(c,di,0,12)/12), (di===1||di===2) ? Math.round(c.co[di]) : "");
+      }
+      r.push(di === 0 ? c.remark : "");
+      rowsX.push(r);
+    }));
+    ctDownloadExcel("Sales_Trend_" + st.view + "_" + currentCompany + ".xlsx", "Sales Trend", rowsX);
+  });
+}
+
 async function renderCustomerTrend(){
   const [quoS, invS, popS, aliasMap] = await Promise.all([
     fetchSheet("quotations"), fetchSheet("invoices"), fetchSheet("population"), getCustomerAliasMap(),
@@ -5218,7 +5469,8 @@ const PAGE_RENDERERS = {
   "service.wip": renderWip,
   "service.overhaul": renderOverhaul,
   "population": renderPopulation,
-  "customerTrend": renderCustomerTrend,
+  "trend.customer": renderCustomerTrend,
+  "trend.sales": renderSalesTrend,
   "customerCoverage": renderCustomerCoverage,
 };
 
