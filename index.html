@@ -193,6 +193,9 @@
   table.st-table td.st-uio{vertical-align:top;}
 
   /* ---------------- Customer Trend ---------------- */
+  .cp-ch{display:inline-block;font-size:11px;padding:2px 7px;border-radius:10px;margin:0 3px 3px 0;font-weight:600;white-space:nowrap;}
+  .cp-pm{background:rgba(15,138,95,.13);color:var(--good);} .cp-mid{background:rgba(230,179,87,.22);color:#9a6a0a;} .cp-oh{background:rgba(201,86,60,.14);color:var(--bad);} .cp-ns{background:rgba(128,128,128,.15);color:var(--ink-soft);}
+  .cp-pb{display:inline-block;width:46px;height:7px;background:rgba(128,128,128,.2);border-radius:4px;vertical-align:middle;overflow:hidden;} .cp-pb>span{display:block;height:100%;} .cp-pp{margin-left:6px;font-size:12px;}
   .ct-filter-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;font-size:12.5px;align-items:center;}
   .ct-filter-row label{font-weight:600;color:var(--ink-soft);margin-right:6px;}
   .ct-filter-row select{padding:6px 10px;border-radius:8px;border:1px solid var(--gridline);font-size:12.5px;font-family:inherit;background:var(--card);color:var(--ink);}
@@ -349,7 +352,7 @@ function fmtRefreshInterval(ms){
   const min = Math.round(sec/60);
   return min + " menit";
 }
-const BUILD_TAG = "build-2026-12-03-02"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
+const BUILD_TAG = "build-2026-12-04-01"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
 document.title = "[" + BUILD_TAG + "] After Sales Tracker"; // supaya kelihatan di tab browser, tidak mungkin kelewat
 
 /* Nama tab di Google Sheet — harus persis sama dengan hasil import xlsx */
@@ -1029,6 +1032,7 @@ const MENU = [
   { key:"trend", label:"Trend Analysis", icon:"📈", children:[
     { key:"trend.sales", label:"Sales Trend" },
     { key:"trend.customer", label:"Customer Trend" },
+    { key:"trend.potential", label:"Customer Potential" },
   ]},
   { key:"customerCoverage", label:"Coverage Customer", icon:"🗺" },
   { key:"otherIncome", label:"Other Income", icon:"💷" },
@@ -1060,6 +1064,7 @@ const PAGE_TITLES = {
   "population": ["Machine Population", "Customer unit population"],
   "trend.sales": ["Sales Trend", "Quotation, PO, Delivery Order and Invoice value per customer"],
   "trend.customer": ["Customer Trend", "Customer status and purchase trend per customer"],
+  "trend.potential": ["Customer Potential", "Potential Revenue (Overhaul Plan) per customer vs Invoice and Target Absorb"],
   "customerCoverage": ["Coverage Customer", "Covered customers per branch, per month"],
 };
 
@@ -4971,6 +4976,270 @@ async function renderCustomerTrend(){
   ctRenderGroups();
 }
 
+/* ============================================================== *
+ *  CUSTOMER POTENTIAL — potensi Overhaul Plan (OP) 12 bulan ke     *
+ *  depan per unit Active, dibanding Invoice tahun berjalan.        *
+ *  Rumus mengikuti file Budget (Resume_Budget_By_UIO): kategori    *
+ *  PM / Mid Life / Overhaul dari HM unit; HM = HM aktual (kolom    *
+ *  opsional "HM AKTUAL" di Machine_Population) atau estimasi =     *
+ *  hari kerja Senin-Sabtu sejak Tahun Penjualan x jam per hari     *
+ *  Sector. Parameter DITETAPKAN di sini (tanpa tab tambahan).      *
+ * ============================================================== */
+const CP_ABSORB = 0.7;            // Target Absorb dari Potential Revenue (OP)
+const CP_BUDGET_YEAR = 2026;      // estimasi HM dihitung s.d. 31 Des (tahun ini - 1)
+const CP_PM_MAX = 6000, CP_MID_MAX = 12000; // PM: HM <= 6000 | Mid Life: <= 12000 | Overhaul: > 12000
+const CP_VAL = { pm: 11000000, mid: 150000000, oh: 130000000 };
+const CP_SECTOR_HOURS = { "MINING":12, "PLANTATION":8, "OIL & GAS":6, "INDUSTRY":5, "QUARRY":4, "GOVERNMENT":4, "RENTAL & CONSTRUCTION":3, "ROAD CONSTRUCTION":3 };
+// Jam/hari hasil kalibrasi dari unit yang punya HM aktual (Livelink, Nov 2026), hanya Sector dengan >= 10 unit aktual.
+// Sector lain memakai CP_SECTOR_HOURS. IKE belum cukup data aktual (T-Box) -> pakai CP_SECTOR_HOURS.
+const CP_SECTOR_HOURS_CALIBRATED = { IPE: { "MINING":4.3, "PLANTATION":6.41, "RENTAL & CONSTRUCTION":3.78 }, IKE: {} };
+const CP_CAT_LABEL = { pm:"PM", mid:"Mid Life", oh:"Overhaul" };
+const CP_WORKDAY_CACHE = {};
+function cpWorkdays(year){
+  if(CP_WORKDAY_CACHE[year] != null) return CP_WORKDAY_CACHE[year];
+  const d0 = new Date(year, 0, 1), d1 = new Date(CP_BUDGET_YEAR - 1, 11, 31);
+  let n = 0;
+  for(let d = new Date(d0); d <= d1; d.setDate(d.getDate() + 1)) if(d.getDay() !== 0) n++;
+  return (CP_WORKDAY_CACHE[year] = n);
+}
+function cpCategory(hm){ return hm <= CP_PM_MAX ? "pm" : (hm <= CP_MID_MAX ? "mid" : "oh"); }
+function cpSalesYear(r){
+  const ys = parseInt(r.yearOfSales, 10);
+  if(ys >= 1950 && ys <= 2100) return ys;
+  const y = parseInt(r.year, 10);
+  return (y >= 1950 && y <= 2100) ? y + 1 : null; // fallback sama dengan file Budget: YEAR + 1
+}
+/* HM unit: { hm, src: "aktual"|"estimasi", cat } atau { hm:null } bila belum bisa dihitung (Sector kosong/tidak dikenal). */
+function cpUnitHm(r, company){
+  const act = (r.hmAktual === "" || r.hmAktual == null) ? NaN : Number(r.hmAktual);
+  if(!isNaN(act) && act >= 0) return { hm: act, src: "aktual", cat: cpCategory(act) };
+  const sec = String(r.sector || "").trim().toUpperCase();
+  const base = CP_SECTOR_HOURS[sec];
+  const y = cpSalesYear(r);
+  if(base == null || !y) return { hm: null };
+  const rate = (CP_SECTOR_HOURS_CALIBRATED[company] || {})[sec] ?? base;
+  const hm = y >= CP_BUDGET_YEAR ? 0 : cpWorkdays(y) * rate;
+  return { hm, src: "estimasi", cat: cpCategory(hm) };
+}
+
+async function renderCustomerPotential(){
+  const [quoS, invS, popS, aliasMap] = await Promise.all([
+    fetchSheet("quotations"), fetchSheet("invoices"), fetchSheet("population"), getCustomerAliasMap(),
+  ]);
+  let quoRows = rowsToObjects(quoS, { no:0, date:1, customer:2, branch:7, value:12 }).filter(r => r.no || r.date instanceof Date);
+  let invRows = rowsToObjects(invS, { branch:0, invoice:1, date:2, customer:3, value:7, division:9 }).filter(r => r.invoice || r.date instanceof Date);
+  // kolom opsional "HM AKTUAL" (header dicari, bukan posisi tetap) — kalau belum ada, semua unit pakai estimasi
+  const popHdr = ((popS && popS.cols) || []).map(h => String(h == null ? "" : h).replace(/\s+/g, " ").trim().toUpperCase());
+  const hmIdx = popHdr.findIndex(h => h.indexOf("HM AKTUAL") === 0);
+  const popMap = { model:1, year:2, snUnit:3, yearOfSales:5, branch:6, customer:7, group:8, sector:12, status:15 };
+  if(hmIdx >= 0) popMap.hmAktual = hmIdx;
+  let popRows = rowsToObjects(popS, popMap).filter(r => r.snUnit);
+  if(currentCompany === "IKE" && popRows.length === 0){ pageBody.innerHTML = noIkeDataBanner("Customer Potential"); return; }
+  invRows.forEach(r => { r.value = toNum(r.value); });
+  applyCustomerAlias(quoRows, aliasMap); applyCustomerAlias(invRows, aliasMap); applyCustomerAlias(popRows, aliasMap);
+  popRows.forEach(r => { r.statusCat = unitStatusCategory(r.status); });
+  const quoAll = quoRows, invAll = invRows, popAll = popRows;
+  invRows = ctFilterBranch(invRows);
+  popRows = ctFilterBranch(popRows).filter(r => r.statusCat === "active");
+  const ownership = ctBuildOwnership(quoAll, invAll, popAll.filter(r => r.statusCat === "active"));
+  const ownedKeys = globalFilters.branch === "ALL" ? null : (() => {
+    const u = new Set();
+    Object.entries(ownership.ownedByBranch).forEach(([b, set]) => { if(ctBranchSelected(b)) set.forEach(k => u.add(k)); });
+    return u;
+  })();
+
+  const now = new Date(), currentYear = now.getFullYear(), todayMonth = now.getMonth(), todayDay = now.getDate();
+  const monthLabel = fmtMonthShortId(todayMonth);
+  const invDates = invRows.map(r => r.date).filter(d => d instanceof Date && !isNaN(d));
+  const minYear = invDates.length ? Math.min(currentYear, ...invDates.map(d => d.getFullYear())) : currentYear;
+  const YEARS = []; for(let y = Math.max(minYear, currentYear - 3); y <= currentYear; y++) YEARS.push(y);
+
+  // ---- kumpulkan Customer dari unit Active ----
+  const custs = {};
+  popRows.forEach(r => {
+    const key = normalizeCustomerKey(r.customer);
+    if(!key) return;
+    if(ownedKeys && !ownedKeys.has(key)) return;
+    const c = custs[key] || (custs[key] = { key, name: String(r.customer).trim(), group: "", units: [], invRaw: [], cnt: { pm:0, mid:0, oh:0, none:0 }, op: 0 });
+    if(!c.group && r.group) c.group = String(r.group).trim();
+    const h = cpUnitHm(r, currentCompany);
+    const u = { sn: r.snUnit, model: r.model, sector: String(r.sector || "").trim(), branch: r.branch, year: cpSalesYear(r), hm: h.hm, src: h.src || null, cat: h.cat || null, op: h.cat ? CP_VAL[h.cat] : 0 };
+    c.units.push(u);
+    if(u.cat){ c.cnt[u.cat]++; c.op += u.op; } else c.cnt.none++;
+  });
+  invRows.forEach(r => {
+    if(!(r.date instanceof Date) || isNaN(r.date)) return;
+    const c = custs[normalizeCustomerKey(r.customer)];
+    if(c) c.invRaw.push(r);
+  });
+  const list = Object.values(custs);
+  list.forEach(c => {
+    if(!c.group) c.group = "(No Group)";
+    c.inv = {}; YEARS.forEach(y => { c.inv[y] = ctSumToDate(c.invRaw, y, todayMonth, todayDay); });
+    c.hadEarlier = c.invRaw.some(r => r.date.getFullYear() < currentYear);
+    c.status = ctClassify(c.hadEarlier, c.inv[currentYear] || 0, c.inv[currentYear - 1] || 0);
+    c.ytd = c.inv[currentYear] || 0;
+    c.target = c.op * CP_ABSORB;
+    c.sectors = [...new Set(c.units.map(u => u.sector || "(kosong)"))];
+  });
+  const sectorOpts = [...new Set(list.flatMap(c => c.sectors))].sort();
+  const groupOpts = [...new Set(list.map(c => c.group))].sort((a, b) => a.localeCompare(b));
+  const allUnits = list.flatMap(c => c.units);
+  const nAktual = allUnits.filter(u => u.src === "aktual").length;
+  const nNoSector = allUnits.filter(u => !u.cat).length;
+  const hmNote = hmIdx >= 0
+    ? `${nAktual} unit memakai HM aktual (kolom "HM AKTUAL"), sisanya estimasi.`
+    : `Kolom "HM AKTUAL" belum ada di Machine_Population, jadi semua unit memakai estimasi (hari kerja sejak Tahun Penjualan × jam/hari Sector).`;
+
+  const pct = (c) => c.target > 0 ? c.ytd / c.target * 100 : null;
+  const dev = (c) => c.ytd - c.target;
+  const fmDev = v => (v > 0 ? "+" : v < 0 ? "−" : "") + fmtRpShort(Math.abs(v));
+  function achCell(p){
+    if(p == null) return '<span style="color:var(--ink-soft)">-</span>';
+    const w = Math.min(p, 100), col = p >= 100 ? "var(--good)" : (p >= 50 ? "#e6b357" : "var(--bad)");
+    return `<span class="cp-pb"><span style="width:${w}%;background:${col}"></span></span><b class="cp-pp">${Math.round(p)}%</b>`;
+  }
+  function chips(c){
+    let h = ["pm", "mid", "oh"].filter(k => c.cnt[k]).map(k => `<span class="cp-ch cp-${k}">${CP_CAT_LABEL[k]} ${c.cnt[k]}</span>`).join("");
+    if(c.cnt.none) h += `<span class="cp-ch cp-ns">tanpa Sector ${c.cnt.none}</span>`;
+    return h;
+  }
+
+  pageBody.innerHTML = `
+    <div class="kpi-row" id="cp-kpis"></div>
+    <div class="card-shell">
+      <div class="card-title-row" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div class="card-title">Potensi per Customer</div>
+        <button class="btn" id="cp-export" style="padding:6px 12px;font-size:12px;">⬇️ Export Excel</button>
+      </div>
+      <div class="card-subtitle">Potential Revenue = nilai Overhaul Plan (OP) unit Active berdasarkan HM. Target Absorb ${Math.round(CP_ABSORB*100)}% × Potential. Pencapaian = Invoice ${currentYear} YTD (1 Jan–${todayDay} ${monthLabel}, Parts &amp; Service) ÷ Target. Deviasi = Invoice − Target. Klik baris untuk rincian unit.</div>
+      <div class="ct-filter-row">
+        <div><label>Cari Customer / Group</label><input type="search" id="cp-q" placeholder="ketik nama..." style="padding:6px 10px;border-radius:8px;border:1px solid var(--gridline);font-size:12.5px;background:var(--card);color:var(--ink);width:170px;"></div>
+        <div><label>Group</label><select id="cp-group"><option value="ALL">Semua Group</option>${groupOpts.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("")}</select></div>
+        <div><label>Unit per Kategori</label><select id="cp-cat">
+          <option value="ALL">Semua</option><option value="pm">Punya unit PM</option><option value="mid">Punya unit Mid Life</option><option value="oh">Punya unit Overhaul</option><option value="none">Ada unit tanpa Sector</option></select></div>
+        <div><label>Sector</label><select id="cp-sector"><option value="ALL">Semua Sector</option>${sectorOpts.map(s => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("")}</select></div>
+        <div><label>Status</label><select id="cp-status"><option value="ALL">Semua Status</option>${["up","stable","down","stop","new","none"].map(k => `<option value="${k}">${CT_STATUS_TEXT[k]}</option>`).join("")}</select></div>
+        <div><label>Pencapaian</label><select id="cp-ach"><option value="ALL">Semua</option><option value="hit">≥ 100% (tercapai)</option><option value="mid">50–99%</option><option value="low">&lt; 50%</option><option value="zero">0% (belum ada invoice)</option></select></div>
+        <div><label>Potential minimal</label><select id="cp-min"><option value="0">Semua</option><option value="100000000">≥ Rp 100 Jt</option><option value="500000000">≥ Rp 500 Jt</option><option value="1000000000">≥ Rp 1 M</option></select></div>
+        <div><label>Urutkan</label><select id="cp-sort">
+          <option value="pot">Potensi Terbesar</option><option value="dev">Deviasi Terbesar (minus dulu)</option><option value="ach-asc">Pencapaian Terendah</option><option value="ach-desc">Pencapaian Tertinggi</option><option value="inv">Invoice ${currentYear} Terbesar</option><option value="name">Nama (A-Z)</option></select></div>
+        <div style="margin-left:auto;color:var(--ink-soft)" id="cp-count"></div>
+      </div>
+      <div class="ct-table-scroll-y" style="overflow-x:auto"><table class="ast-table" id="cp-table"><thead><tr>
+        <th>Customer</th><th style="text-align:right">Unit</th><th>Unit per Kategori</th><th style="text-align:right">Potential Revenue</th><th style="text-align:right">Target Absorb ${Math.round(CP_ABSORB*100)}%</th>
+        ${YEARS.map(y => `<th style="text-align:right">Inv ${y}${y===currentYear?" YTD":""}</th>`).join("")}
+        <th>Pencapaian</th><th style="text-align:right">Deviasi</th><th>Status</th></tr></thead><tbody id="cp-tbody"></tbody></table></div>
+    </div>
+    <div class="row-2col" id="cp-split" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:16px;">
+      <div class="card-shell"><div class="card-title">Per Sector</div><div class="card-subtitle">Invoice Customer dibagi rata per unit bila Customer punya unit di beberapa Sector.</div><div class="ct-table-scroll-y" style="overflow-x:auto"><table class="ast-table" id="cp-sec"></table></div></div>
+      <div class="card-shell"><div class="card-title">Per Cabang</div><div class="card-subtitle">Cabang = cabang unit di Machine Population. Invoice dibagi rata per unit.</div><div class="ct-table-scroll-y" style="overflow-x:auto"><table class="ast-table" id="cp-br"></table></div></div>
+    </div>
+    <div class="card-shell"><div class="card-title">Never Purchased — potensi terbesar</div><div class="card-subtitle" id="cp-nev-sub"></div><div class="ct-table-scroll-y" style="overflow-x:auto"><table class="ast-table" id="cp-nev"></table></div></div>
+    <div class="card-shell"><div class="card-subtitle" style="margin:0"><b>Catatan data:</b> ${nNoSector} unit belum punya Sector yang dikenali (atau Tahun Penjualan/YEAR kosong), jadi belum masuk hitungan Potential — lengkapi kolom SECTOR di Machine_Population. ${escapeHtml(hmNote)} Kategori: PM HM ≤ ${CP_PM_MAX.toLocaleString("id-ID")} (${fmtRpShort(CP_VAL.pm)}) · Mid Life ≤ ${CP_MID_MAX.toLocaleString("id-ID")} (${fmtRpShort(CP_VAL.mid)}) · Overhaul &gt; ${CP_MID_MAX.toLocaleString("id-ID")} (${fmtRpShort(CP_VAL.oh)}).${currentCompany === "IKE" ? " IKE: belum ada kalibrasi jam/hari dari HM aktual, memakai asumsi Sector standar." : ""}</div></div>`;
+
+  let cache = [];
+  function filtered(){
+    const q = document.getElementById("cp-q").value.trim().toLowerCase();
+    const g = document.getElementById("cp-group").value, cat = document.getElementById("cp-cat").value, sec = document.getElementById("cp-sector").value;
+    const st = document.getElementById("cp-status").value, ach = document.getElementById("cp-ach").value, mn = Number(document.getElementById("cp-min").value);
+    const sort = document.getElementById("cp-sort").value;
+    let l = list.filter(c => {
+      if(q && !(c.name.toLowerCase().includes(q) || c.group.toLowerCase().includes(q))) return false;
+      if(g !== "ALL" && c.group !== g) return false;
+      if(cat !== "ALL" && !c.cnt[cat]) return false;
+      if(sec !== "ALL" && !c.sectors.includes(sec)) return false;
+      if(st !== "ALL" && c.status !== st) return false;
+      if(c.op < mn) return false;
+      const p = pct(c);
+      if(ach === "hit" && !(p != null && p >= 100)) return false;
+      if(ach === "mid" && !(p != null && p >= 50 && p < 100)) return false;
+      if(ach === "low" && !(p != null && p < 50)) return false;
+      if(ach === "zero" && !(c.ytd === 0)) return false;
+      return true;
+    });
+    const pv = c => pct(c) == null ? Infinity : pct(c);
+    if(sort === "pot") l.sort((a, b) => b.op - a.op);
+    else if(sort === "dev") l.sort((a, b) => dev(a) - dev(b));
+    else if(sort === "ach-asc") l.sort((a, b) => pv(a) - pv(b));
+    else if(sort === "ach-desc") l.sort((a, b) => (pct(b) ?? -1) - (pct(a) ?? -1));
+    else if(sort === "inv") l.sort((a, b) => b.ytd - a.ytd);
+    else l.sort((a, b) => a.name.localeCompare(b.name));
+    return l;
+  }
+  function rowHtml(c, idx, pre){
+    const p = pct(c), d = dev(c);
+    let h = `<tr class="ct-row" data-idx="${pre}${idx}"><td><span class="caret">▶</span>${escapeHtml(c.name)}<div style="font-size:11px;color:var(--ink-soft)">${escapeHtml(c.group)}</div></td>`;
+    h += `<td style="text-align:right">${c.units.length}</td><td>${chips(c)}</td>`;
+    h += `<td style="text-align:right;font-weight:700;color:var(--accent,#0f8a7e)">${c.op ? fmtRpShort(c.op) : "-"}</td><td style="text-align:right">${c.target ? fmtRpShort(c.target) : "-"}</td>`;
+    YEARS.forEach(y => { h += `<td style="text-align:right${y===currentYear?";font-weight:700":""}">${c.inv[y] ? fmtRpShort(c.inv[y]) : "-"}</td>`; });
+    h += `<td style="white-space:nowrap">${achCell(p)}</td><td style="text-align:right;font-weight:700;color:var(${d < 0 ? "--bad" : "--good"})">${c.target ? fmDev(d) : "-"}</td><td>${CT_STATUS_BADGE[c.status]}</td></tr>`;
+    h += `<tr class="ct-detail" id="ct-detail-${pre}${idx}"><td colspan="${YEARS.length + 7}">${unitDetail(c)}</td></tr>`;
+    return h;
+  }
+  function unitDetail(c){
+    const rows = c.units.slice().sort((a, b) => b.op - a.op).map(u => `<tr><td>${escapeHtml(String(u.sn))}</td><td>${escapeHtml(String(u.model || ""))}</td><td>${escapeHtml(u.sector || "-")}</td><td>${u.year || "-"}</td>
+      <td style="text-align:right">${u.hm != null ? Math.round(u.hm).toLocaleString("id-ID") : "-"}</td><td>${u.src === "aktual" ? "Aktual" : (u.src ? "Estimasi" : "-")}</td>
+      <td>${u.cat ? `<span class="cp-ch cp-${u.cat}">${CP_CAT_LABEL[u.cat]}</span>` : '<span class="cp-ch cp-ns">belum dihitung</span>'}</td><td style="text-align:right">${u.op ? fmtRpShort(u.op) : "-"}</td></tr>`).join("");
+    return `<div class="ct-detail-inner"><div class="ct-detail-table-wrap"><table class="ct-detail-table"><thead><tr><th>SN Unit</th><th>Model</th><th>Sector</th><th>Tahun Jual</th><th>HM</th><th>Sumber HM</th><th>Kategori</th><th>OP</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  }
+  function wireRows(tableId){
+    document.querySelectorAll(`#${tableId} .ct-row`).forEach(row => row.addEventListener("click", () => {
+      row.classList.toggle("open"); document.getElementById("ct-detail-" + row.dataset.idx).classList.toggle("open");
+    }));
+  }
+  function aggBy(l, keyFn){
+    const D = {};
+    l.forEach(c => {
+      const n = c.units.length || 1;
+      c.units.forEach(u => {
+        const k = keyFn(u) || "(kosong)";
+        const d = D[k] || (D[k] = { custs: new Set(), n: 0, op: 0, ytd: 0, none: 0 });
+        d.custs.add(c.key); d.n++; d.op += u.op; d.ytd += c.ytd / n; if(!u.cat) d.none++;
+      });
+    });
+    return D;
+  }
+  function aggTable(id, D, label){
+    let h = `<thead><tr><th>${label}</th><th style="text-align:right">Customer</th><th style="text-align:right">Unit</th><th style="text-align:right">Potential</th><th style="text-align:right">Target ${Math.round(CP_ABSORB*100)}%</th><th style="text-align:right">Invoice ${currentYear} YTD</th><th>Pencapaian</th><th style="text-align:right">Deviasi</th></tr></thead><tbody>`;
+    Object.entries(D).sort((a, b) => b[1].op - a[1].op).forEach(([k, d]) => {
+      if(k === "(kosong)"){ h += `<tr><td><b>(Sector belum diisi)</b></td><td style="text-align:right">${d.custs.size}</td><td style="text-align:right">${d.n}</td><td colspan="5" style="color:var(--ink-soft)">belum dihitung</td></tr>`; return; }
+      const t = d.op * CP_ABSORB, p = t > 0 ? d.ytd / t * 100 : null, dv = d.ytd - t;
+      h += `<tr><td><b>${escapeHtml(String(k))}</b></td><td style="text-align:right">${d.custs.size}</td><td style="text-align:right">${d.n}</td><td style="text-align:right;font-weight:700">${fmtRpShort(d.op)}</td><td style="text-align:right">${fmtRpShort(t)}</td><td style="text-align:right">${fmtRpShort(d.ytd)}</td><td style="white-space:nowrap">${achCell(p)}</td><td style="text-align:right;font-weight:700;color:var(${dv < 0 ? "--bad" : "--good"})">${t ? fmDev(dv) : "-"}</td></tr>`;
+    });
+    document.getElementById(id).innerHTML = h + "</tbody>";
+  }
+  function render(){
+    const l = filtered(); cache = l;
+    const op = l.reduce((s, c) => s + c.op, 0), tg = op * CP_ABSORB, yt = l.reduce((s, c) => s + c.ytd, 0), pc = tg > 0 ? yt / tg * 100 : null;
+    document.getElementById("cp-kpis").innerHTML =
+      kpiCard("Total Potential Revenue (OP)", fmtRpShort(op), `${l.reduce((s, c) => s + c.units.length - c.cnt.none, 0)} unit dihitung · ${l.length} customer`, "neutral") +
+      kpiCard(`Target Absorb ${Math.round(CP_ABSORB*100)}%`, fmtRpShort(tg), `${Math.round(CP_ABSORB*100)}% × Potential Revenue`, "neutral") +
+      kpiCard(`Invoice ${currentYear} YTD (customer ber-unit)`, fmtRpShort(yt), "Parts & Service", "neutral") +
+      kpiCard("Pencapaian vs Target", pc == null ? "-" : Math.round(pc) + "%", `Invoice ${currentYear} YTD ÷ Target`, pc != null && pc >= 100 ? "good" : "bad") +
+      kpiCard("Deviasi", tg ? fmDev(yt - tg) : "-", "Invoice YTD − Target (minus = belum tercapai)", yt >= tg ? "good" : "bad");
+    document.getElementById("cp-count").textContent = `${l.length} dari ${list.length} customer`;
+    document.getElementById("cp-tbody").innerHTML = l.slice(0, 300).map((c, i) => rowHtml(c, i, "m")).join("") ||
+      `<tr><td colspan="${YEARS.length + 7}" class="empty-note">Tidak ada Customer untuk filter ini.</td></tr>`;
+    if(l.length > 300) document.getElementById("cp-tbody").insertAdjacentHTML("beforeend", `<tr><td colspan="${YEARS.length + 7}" class="empty-note">Menampilkan 300 teratas dari ${l.length}. Persempit filter atau pakai Export Excel untuk semuanya.</td></tr>`);
+    wireRows("cp-table");
+    aggTable("cp-sec", aggBy(l, u => u.sector.toUpperCase()), "Sector");
+    aggTable("cp-br", aggBy(l, u => u.branch), "Cabang");
+    const nev = l.filter(c => c.status === "none").sort((a, b) => b.op - a.op);
+    document.getElementById("cp-nev-sub").textContent = `Punya unit Active tapi belum pernah ada invoice. ${nev.length} customer · potensi ${fmtRpShort(nev.reduce((s, c) => s + c.op, 0))}. Menampilkan 10 teratas.`;
+    document.getElementById("cp-nev").innerHTML = `<thead><tr><th>Customer</th><th style="text-align:right">Unit</th><th>Unit per Kategori</th><th style="text-align:right">Potential Revenue</th><th style="text-align:right">Target ${Math.round(CP_ABSORB*100)}%</th></tr></thead><tbody>` +
+      (nev.slice(0, 10).map(c => `<tr><td>${escapeHtml(c.name)}<div style="font-size:11px;color:var(--ink-soft)">${escapeHtml(c.group)}</div></td><td style="text-align:right">${c.units.length}</td><td>${chips(c)}</td><td style="text-align:right;font-weight:700">${fmtRpShort(c.op)}</td><td style="text-align:right">${fmtRpShort(c.target)}</td></tr>`).join("") || `<tr><td colspan="5" class="empty-note">Tidak ada.</td></tr>`) + "</tbody>";
+  }
+  ["cp-q"].forEach(id => document.getElementById(id).addEventListener("input", render));
+  ["cp-group","cp-cat","cp-sector","cp-status","cp-ach","cp-min","cp-sort"].forEach(id => document.getElementById(id).addEventListener("change", render));
+  document.getElementById("cp-export").addEventListener("click", () => {
+    const rows = [["Customer", "Group", "Unit Active", "PM", "Mid Life", "Overhaul", "Unit tanpa Sector", "Potential Revenue", `Target Absorb ${Math.round(CP_ABSORB*100)}%`, ...YEARS.map(y => `Invoice ${y} (1 Jan–${todayDay} ${monthLabel})`), "Pencapaian (%)", "Deviasi", "Status"]];
+    cache.forEach(c => rows.push([c.name, c.group, c.units.length, c.cnt.pm, c.cnt.mid, c.cnt.oh, c.cnt.none, Math.round(c.op), Math.round(c.target), ...YEARS.map(y => Math.round(c.inv[y] || 0)), pct(c) == null ? "" : Math.round(pct(c)), Math.round(dev(c)), CT_STATUS_TEXT[c.status]]));
+    ctDownloadExcel(`Customer_Potential_${currentCompany}_${new Date().toISOString().slice(0,10)}.xlsx`, "Customer Potential", rows);
+  });
+  render();
+}
+
 function fmtMonthShortId(monthIdx){
   return MONTH_ORDER[monthIdx] || "";
 }
@@ -5945,6 +6214,7 @@ const PAGE_RENDERERS = {
   "service.overhaul": renderOverhaul,
   "population": renderPopulation,
   "trend.customer": renderCustomerTrend,
+  "trend.potential": renderCustomerPotential,
   "trend.sales": renderSalesTrend,
   "customerCoverage": renderCustomerCoverage,
 };
