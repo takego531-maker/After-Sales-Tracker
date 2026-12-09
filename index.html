@@ -352,7 +352,7 @@ function fmtRefreshInterval(ms){
   const min = Math.round(sec/60);
   return min + " menit";
 }
-const BUILD_TAG = "build-2026-12-04-01"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
+const BUILD_TAG = "build-2026-12-09-01"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
 document.title = "[" + BUILD_TAG + "] After Sales Tracker"; // supaya kelihatan di tab browser, tidak mungkin kelewat
 
 /* Nama tab di Google Sheet — harus persis sama dengan hasil import xlsx */
@@ -1032,7 +1032,7 @@ const MENU = [
   { key:"trend", label:"Trend Analysis", icon:"📈", children:[
     { key:"trend.sales", label:"Sales Trend" },
     { key:"trend.customer", label:"Customer Trend" },
-    { key:"trend.potential", label:"Customer Potential" },
+    { key:"trend.potential", label:"Potential Revenue per Customer" },
   ]},
   { key:"customerCoverage", label:"Coverage Customer", icon:"🗺" },
   { key:"otherIncome", label:"Other Income", icon:"💷" },
@@ -1064,7 +1064,7 @@ const PAGE_TITLES = {
   "population": ["Machine Population", "Customer unit population"],
   "trend.sales": ["Sales Trend", "Quotation, PO, Delivery Order and Invoice value per customer"],
   "trend.customer": ["Customer Trend", "Customer status and purchase trend per customer"],
-  "trend.potential": ["Customer Potential", "Potential Revenue (Overhaul Plan) per customer vs Invoice and Target Absorb"],
+  "trend.potential": ["Potential Revenue per Customer", "Potential Revenue (Overhaul Plan) per customer vs Invoice and Target Absorb"],
   "customerCoverage": ["Coverage Customer", "Covered customers per branch, per month"],
 };
 
@@ -5034,7 +5034,7 @@ async function renderCustomerPotential(){
   const popMap = { model:1, year:2, snUnit:3, yearOfSales:5, branch:6, customer:7, group:8, sector:12, status:15 };
   if(hmIdx >= 0) popMap.hmAktual = hmIdx;
   let popRows = rowsToObjects(popS, popMap).filter(r => r.snUnit);
-  if(currentCompany === "IKE" && popRows.length === 0){ pageBody.innerHTML = noIkeDataBanner("Customer Potential"); return; }
+  if(currentCompany === "IKE" && popRows.length === 0){ pageBody.innerHTML = noIkeDataBanner("Potential Revenue per Customer"); return; }
   invRows.forEach(r => { r.value = toNum(r.value); });
   applyCustomerAlias(quoRows, aliasMap); applyCustomerAlias(invRows, aliasMap); applyCustomerAlias(popRows, aliasMap);
   popRows.forEach(r => { r.statusCat = unitStatusCategory(r.status); });
@@ -5112,7 +5112,7 @@ async function renderCustomerPotential(){
         <div class="card-title">Potensi per Customer</div>
         <button class="btn" id="cp-export" style="padding:6px 12px;font-size:12px;">⬇️ Export Excel</button>
       </div>
-      <div class="card-subtitle">Potential Revenue = nilai Overhaul Plan (OP) unit Active berdasarkan HM. Target Absorb ${Math.round(CP_ABSORB*100)}% × Potential. Pencapaian = Invoice ${currentYear} YTD (1 Jan–${todayDay} ${monthLabel}, Parts &amp; Service) ÷ Target. Deviasi = Invoice − Target. Klik baris untuk rincian unit.</div>
+      <div class="card-subtitle">Potential Revenue = nilai Overhaul Plan (OP) unit Active berdasarkan HM. Target Absorb ${Math.round(CP_ABSORB*100)}% × Potential. Pencapaian = Invoice ${currentYear} YTD (1 Jan–${todayDay} ${monthLabel}, Parts &amp; Service) ÷ Target Absorb. Deviasi = Invoice − Target Absorb. Klik baris untuk rincian unit.</div>
       <div class="ct-filter-row">
         <div><label>Cari Customer / Group</label><input type="search" id="cp-q" placeholder="ketik nama..." style="padding:6px 10px;border-radius:8px;border:1px solid var(--gridline);font-size:12.5px;background:var(--card);color:var(--ink);width:170px;"></div>
         <div><label>Group</label><select id="cp-group"><option value="ALL">Semua Group</option>${groupOpts.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("")}</select></div>
@@ -5216,8 +5216,8 @@ async function renderCustomerPotential(){
       kpiCard("Total Potential Revenue (OP)", fmtRpShort(op), `${l.reduce((s, c) => s + c.units.length - c.cnt.none, 0)} unit dihitung · ${l.length} customer`, "neutral") +
       kpiCard(`Target Absorb ${Math.round(CP_ABSORB*100)}%`, fmtRpShort(tg), `${Math.round(CP_ABSORB*100)}% × Potential Revenue`, "neutral") +
       kpiCard(`Invoice ${currentYear} YTD (customer ber-unit)`, fmtRpShort(yt), "Parts & Service", "neutral") +
-      kpiCard("Pencapaian vs Target", pc == null ? "-" : Math.round(pc) + "%", `Invoice ${currentYear} YTD ÷ Target`, pc != null && pc >= 100 ? "good" : "bad") +
-      kpiCard("Deviasi", tg ? fmDev(yt - tg) : "-", "Invoice YTD − Target (minus = belum tercapai)", yt >= tg ? "good" : "bad");
+      kpiCard("Pencapaian vs Target Absorb", pc == null ? "-" : Math.round(pc) + "%", `Invoice ${currentYear} YTD ÷ Target Absorb`, pc != null && pc >= 100 ? "good" : "bad") +
+      kpiCard("Deviasi", tg ? fmDev(yt - tg) : "-", "Invoice YTD − Target Absorb (minus = belum tercapai)", yt >= tg ? "good" : "bad");
     document.getElementById("cp-count").textContent = `${l.length} dari ${list.length} customer`;
     document.getElementById("cp-tbody").innerHTML = l.slice(0, 300).map((c, i) => rowHtml(c, i, "m")).join("") ||
       `<tr><td colspan="${YEARS.length + 7}" class="empty-note">Tidak ada Customer untuk filter ini.</td></tr>`;
@@ -5235,7 +5235,7 @@ async function renderCustomerPotential(){
   document.getElementById("cp-export").addEventListener("click", () => {
     const rows = [["Customer", "Group", "Unit Active", "PM", "Mid Life", "Overhaul", "Unit tanpa Sector", "Potential Revenue", `Target Absorb ${Math.round(CP_ABSORB*100)}%`, ...YEARS.map(y => `Invoice ${y} (1 Jan–${todayDay} ${monthLabel})`), "Pencapaian (%)", "Deviasi", "Status"]];
     cache.forEach(c => rows.push([c.name, c.group, c.units.length, c.cnt.pm, c.cnt.mid, c.cnt.oh, c.cnt.none, Math.round(c.op), Math.round(c.target), ...YEARS.map(y => Math.round(c.inv[y] || 0)), pct(c) == null ? "" : Math.round(pct(c)), Math.round(dev(c)), CT_STATUS_TEXT[c.status]]));
-    ctDownloadExcel(`Customer_Potential_${currentCompany}_${new Date().toISOString().slice(0,10)}.xlsx`, "Customer Potential", rows);
+    ctDownloadExcel(`Potential_Revenue_per_Customer_${currentCompany}_${new Date().toISOString().slice(0,10)}.xlsx`, "Potential Revenue", rows);
   });
   render();
 }
