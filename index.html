@@ -196,6 +196,22 @@
   .cp-ch{display:inline-block;font-size:11px;padding:2px 7px;border-radius:10px;margin:0 3px 3px 0;font-weight:600;white-space:nowrap;}
   .cp-pm{background:rgba(15,138,95,.13);color:var(--good);} .cp-mid{background:rgba(230,179,87,.22);color:#9a6a0a;} .cp-oh{background:rgba(201,86,60,.14);color:var(--bad);} .cp-ns{background:rgba(128,128,128,.15);color:var(--ink-soft);}
   .cp-pb{display:inline-block;width:46px;height:7px;background:rgba(128,128,128,.2);border-radius:4px;vertical-align:middle;overflow:hidden;} .cp-pb>span{display:block;height:100%;} .cp-pp{margin-left:6px;font-size:12px;}
+  #guide-overlay{position:fixed;inset:0;background:rgba(10,30,35,.35);z-index:90;display:none;}
+  #guide-overlay.show{display:block;}
+  #guide-panel{position:fixed;top:0;right:0;bottom:0;width:min(440px,100vw);background:var(--card);color:var(--ink);box-shadow:-8px 0 30px rgba(0,0,0,.25);z-index:91;display:none;flex-direction:column;}
+  #guide-panel.show{display:flex;}
+  .gd-head{padding:16px 18px 0;border-bottom:1px solid var(--gridline);position:relative;} .gd-head h2{margin:0;font-size:16px;} .gd-sub{color:var(--ink-soft);font-size:12px;margin:3px 0 10px;}
+  .gd-x{position:absolute;right:12px;top:10px;border:0;background:transparent;font-size:18px;color:var(--ink-soft);cursor:pointer;}
+  .gd-tabs{display:flex;gap:4px;} .gd-tab{border:0;background:transparent;padding:8px 12px;font-weight:600;font-size:12.5px;color:var(--ink-soft);border-bottom:3px solid transparent;cursor:pointer;font-family:inherit;} .gd-tab.on{color:#0f8a7e;border-color:#0f8a7e;}
+  .gd-body{padding:14px 18px;overflow:auto;flex:1;font-size:13px;}
+  .gd-sec{margin-bottom:14px;} .gd-sec h3{margin:0 0 6px;font-size:12px;letter-spacing:.04em;text-transform:uppercase;color:#0f8a7e;} .gd-sec p{margin:0 0 6px;line-height:1.5;} .gd-sec ul{margin:0;padding-left:18px;line-height:1.55;} .gd-sec li{margin-bottom:3px;}
+  .gd-t{display:grid;grid-template-columns:130px 1fr;gap:6px 10px;line-height:1.45;} .gd-t b{color:var(--ink);}
+  .gd-warn{background:rgba(230,179,87,.16);border:1px solid #e6b357;border-radius:10px;padding:9px 11px;line-height:1.5;}
+  .gd-src{background:rgba(128,128,128,.1);border-radius:10px;padding:9px 11px;color:var(--ink-soft);line-height:1.5;}
+  .gd-draft{background:rgba(91,127,166,.14);color:var(--ink);border-radius:10px;padding:8px 11px;margin-bottom:12px;font-size:12px;line-height:1.45;}
+  .gd-search{width:100%;padding:8px 10px;border-radius:8px;border:1px solid var(--gridline);font-size:12.5px;font-family:inherit;background:var(--card);color:var(--ink);margin-bottom:12px;}
+  .gd-link{display:block;padding:6px 10px;border-radius:8px;cursor:pointer;color:var(--ink);} .gd-link:hover{background:rgba(15,138,126,.12);}
+  .gd-foot{padding:10px 18px;border-top:1px solid var(--gridline);display:flex;justify-content:space-between;color:var(--ink-soft);font-size:11.5px;}
   .ct-filter-row{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px;font-size:12.5px;align-items:center;}
   .ct-filter-row label{font-weight:600;color:var(--ink-soft);margin-right:6px;}
   .ct-filter-row select{padding:6px 10px;border-radius:8px;border:1px solid var(--gridline);font-size:12.5px;font-family:inherit;background:var(--card);color:var(--ink);}
@@ -352,7 +368,7 @@ function fmtRefreshInterval(ms){
   const min = Math.round(sec/60);
   return min + " menit";
 }
-const BUILD_TAG = "build-2026-12-09-01"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
+const BUILD_TAG = "build-2026-12-09-02"; // ganti tiap ada revisi file, buat pastikan yang dibuka versi terbaru
 document.title = "[" + BUILD_TAG + "] After Sales Tracker"; // supaya kelihatan di tab browser, tidak mungkin kelewat
 
 /* Nama tab di Google Sheet — harus persis sama dengan hasil import xlsx */
@@ -1139,11 +1155,14 @@ function renderHeader(){
       <div class="status-line3">${lastError ? escapeHtml(lastError) : "Auto-refresh tiap " + fmtRefreshInterval(CONFIG.REFRESH_MS)} · ${BUILD_TAG}</div>
     </div>
     <div class="header-actions">
+      <button class="btn" id="btn-guide" title="Panduan membaca halaman ini" style="margin-right:8px;">❓ Panduan</button>
       <button class="btn btn-primary" id="btn-refresh">
         <span id="refresh-icon" style="display:inline-block">⟳</span> Refresh Now
       </button>
     </div>`;
   document.getElementById("btn-refresh").addEventListener("click", () => refreshCurrentPage(true));
+  document.getElementById("btn-guide").addEventListener("click", guideOpenPanel);
+  guideOnNavigate();
   document.getElementById("hamburger").addEventListener("click", () => {
     document.getElementById("sidebar").classList.add("open");
     document.getElementById("overlay").classList.add("show");
@@ -1666,7 +1685,7 @@ async function renderDashboard(){
       ${moduleCard("📦 Parts", COLORS.gold, partsStats ? [
         { label:"Total Stock Value", value: partsStats.stockValue!=null ? fmtRpShort(partsStats.stockValue) : "—" },
         { label:"Dead Stock Share", value: partsStats.deadShare!=null ? partsStats.deadShare+"%" : "—", tone: partsStats.deadShare>15?"bad":"good" },
-        { label:"OSA Fulfillment Rate", value: partsStats.osaRate!=null ? partsStats.osaRate+"%" : "—", tone: partsStats.osaRate!=null ? (partsStats.osaRate>=85?"good":"bad") : "" },
+        { label:"OSA Fulfillment Rate", value: partsStats.osaRate!=null ? partsStats.osaRate+"%" : "—", tone: partsStats.osaRate!=null ? (partsStats.osaRate>=OSA_GOOD_RATE?"good":"bad") : "" },
         { label:"Inventory Turnover", value: partsStats.turnover!=null ? partsStats.turnover.toFixed(1)+"x" : "—", tone: partsStats.turnover!=null ? (partsStats.turnover>=TURNOVER_TARGET?"good":"bad") : "" },
       ] : [{label:"Data belum tersedia", value:"—"}])}
       ${moduleCard("🔧 Service", COLORS.red, [
@@ -1770,7 +1789,7 @@ async function renderQuotation(){
 
   // Quotation "mandek": masih Open, sudah lebih dari 60 hari, belum pernah jadi Invoice
   const now = new Date();
-  const stalled = rows.filter(r => !r.won && r.status==="Open" && r.date instanceof Date && (now-r.date)/86400000 > 60);
+  const stalled = rows.filter(r => !r.won && r.status==="Open" && r.date instanceof Date && (now-r.date)/86400000 > QUO_STALLED_DAYS);
   const stalledSorted = topN(stalled, r=>now-r.date, 8);
 
   // Resume per Cabang
@@ -2305,7 +2324,7 @@ async function renderOsa(){
 
   pageBody.innerHTML = pgSelectBar("osa", pgOsaNames) + `
     <div class="kpi-row">
-      ${kpiCard("Fulfillment Rate", fulfillRate+"%", fulfilled + " dari " + total + " permintaan", fulfillRate>=85?"good":"bad")}
+      ${kpiCard("Fulfillment Rate", fulfillRate+"%", fulfilled + " dari " + total + " permintaan", fulfillRate>=OSA_GOOD_RATE?"good":"bad")}
       ${kpiCard("Short Stock Items", shortfallItems.length.toLocaleString("id-ID"), "dari " + total + " permintaan", "bad")}
       ${kpiCard("Total Qty Shortfall", totalShortQty.toLocaleString("id-ID"), "units short", "bad")}
       ${kpiCard("Warehouses Involved", Object.keys(groupCount(rows,r=>r.warehouse)).length, "", "neutral")}
@@ -6188,6 +6207,324 @@ async function renderOtherIncome(){
     ${rebRows.length ? `<div class="card-shell"><div class="card-title">Rebate Program per Program Type — ${refDate.getFullYear()}</div><div class="card-subtitle">Per bulan sampai ${escapeHtml(FULL_MONTH_NAMES_ID[refDate.getMonth()])} ${refDate.getFullYear()} (bulan acuan mengikuti tanggal "Sampai"), mata uang asal, hanya Status Approved.</div><div class="table-scroll"><table class="ast-table"><thead><tr><th>Program</th><th>Curr</th>${monthHead}<th style="text-align:right">YTD</th></tr></thead><tbody>${rebRows.map(x => `<tr><td>${escapeHtml(x.prog)}</td><td>${escapeHtml(x.curr)}</td>${yearMonths.map(pk => `<td style="text-align:right">${x.monthly[pk] ? fmtMoneyCur(x.monthly[pk], x.curr) : '<span style="color:var(--ink-soft)">-</span>'}</td>`).join("")}<td style="text-align:right"><strong>${fmtMoneyCur(x.ytd, x.curr)}</strong></td></tr>`).join("")}${[...new Set(rebRows.map(x => x.curr))].map(c => { const rs2 = rebRows.filter(x => x.curr === c); return `<tr style="border-top:2px solid var(--line);font-weight:700;"><td>Total</td><td>${escapeHtml(c)}</td>${yearMonths.map(pk => { const t = rs2.reduce((a, x) => a + (x.monthly[pk]||0), 0); return `<td style="text-align:right">${t ? fmtMoneyCur(t, c) : "-"}</td>`; }).join("")}<td style="text-align:right">${fmtMoneyCur(rs2.reduce((a, x) => a + x.ytd, 0), c)}</td></tr>`; }).join("")}</tbody></table></div></div>` : ""}
     ${rebRows.some(x => x.jc) ? `<div class="card-shell"><div class="card-title">Rebate vs Job Card Value per Program — YTD</div><div class="card-subtitle">Job Card Value dan jumlah mesin diambil dari tab Rebate Program (satu baris = satu klaim). Rebate % = Rebate ÷ Job Card Value.</div><div class="table-scroll"><table class="ast-table"><thead><tr><th>Program</th><th>Curr</th><th style="text-align:right"># Claims</th><th style="text-align:right"># Machines</th><th style="text-align:right">Job Card Value</th><th style="text-align:right">Rebate</th><th style="text-align:right">Rebate %</th></tr></thead><tbody>${rebRows.filter(x => x.claims).map(x => `<tr><td>${escapeHtml(x.prog)}</td><td>${escapeHtml(x.curr)}</td><td style="text-align:right">${x.claims.toLocaleString("id-ID")}</td><td style="text-align:right">${x.mach.toLocaleString("id-ID")}</td><td style="text-align:right">${fmtMoneyCur(x.jc, x.curr)}</td><td style="text-align:right"><strong>${fmtMoneyCur(x.ytd, x.curr)}</strong></td><td style="text-align:right">${x.jc ? (x.ytd / x.jc * 100).toFixed(1) + "%" : "-"}</td></tr>`).join("")}${[...new Set(rebRows.filter(x => x.claims).map(x => x.curr))].map(c => { const r2 = rebRows.filter(x => x.claims && x.curr === c); const j = r2.reduce((a, x) => a + x.jc, 0), y = r2.reduce((a, x) => a + x.ytd, 0); return `<tr style="border-top:2px solid var(--line);font-weight:700;"><td>Total</td><td>${escapeHtml(c)}</td><td style="text-align:right">${r2.reduce((a, x) => a + x.claims, 0).toLocaleString("id-ID")}</td><td style="text-align:right">${r2.reduce((a, x) => a + x.mach, 0).toLocaleString("id-ID")}</td><td style="text-align:right">${fmtMoneyCur(j, c)}</td><td style="text-align:right">${fmtMoneyCur(y, c)}</td><td style="text-align:right">${j ? (y / j * 100).toFixed(1) + "%" : "-"}</td></tr>`; }).join("")}</tbody></table></div></div>` : ""}`;
 }
+
+/* ============================================================== *
+ *  PANDUAN (tombol ❓ di header)                                   *
+ *  Isi panduan per halaman ada di PAGE_GUIDES di bawah. Angka &    *
+ *  parameter DIAMBIL dari konstanta yang sama dengan halamannya    *
+ *  (CP_*, MHC_SUBMIT_SLA_DAYS, TURNOVER_TARGET, dst), jadi ikut     *
+ *  berubah otomatis. Kalau ATURAN/logika halaman diubah, perbarui  *
+ *  teks panduannya di revisi yang sama. draft:true = ditulis dari   *
+ *  pembacaan kode, belum dikoreksi pemilik. Halaman tanpa entri    *
+ *  tampil "Panduan belum tersedia".                                *
+ * ============================================================== */
+const OSA_GOOD_RATE = 85;      // Fulfillment Rate hijau bila >= angka ini (%)
+const QUO_STALLED_DAYS = 60;   // Quotation Open lebih lama dari ini dianggap "mandek"
+const pct0 = v => Math.round(v * 100) + "%";
+const rpJt = v => "Rp " + (v / 1e6).toLocaleString("id-ID") + " Jt";
+
+const PAGE_GUIDES = {
+  "dashboard": () => ({ draft:true,
+    purpose: "Ringkasan seluruh After Sales dalam satu layar: Revenue vs Budget, lalu ringkasan Sales, Parts, Service, dan Machine Population.",
+    cards: [
+      ["Total Revenue (Invoiced)", "Total nilai Invoice pada rentang tanggal filter."],
+      ["Total Quotation Value", "Total nilai Quotation yang terbit pada rentang filter."],
+      ["Revenue MTD / YTD", "Invoice bulan berjalan (MTD) dan sejak 1 Januari (YTD), dengan Budget dan Achievement-nya. Acuan bulan = bulan tanggal \"To\" di filter (kalau filter kosong, hari ini)."],
+      ["Sales: Quotation Issued, Win Rate, SO Open, Total Delivery", "Win Rate di Dashboard dihitung dari Invoice pada periode filter; halaman Quotation memakai seluruh Invoice, jadi angkanya bisa berbeda."],
+      ["Parts: Total Stock Value, Dead Stock Share, OSA Fulfillment Rate, Inventory Turnover", "Ringkasan dari halaman Parts (nilai stok memakai harga Stock On Hand)."],
+      ["Service: Total Service Call, Open/WIP, Warranty Approval Rate, MHC Conversion Rate", "MHC Conversion Rate = Total Invoice MHC ÷ Total Quotation MHC."],
+      ["Machine Population: Total Unit, Total Customer, Never Had MHC, Not Visited by PSSR", "Dihitung dari unit Active saja."],
+    ],
+    reading: [
+      "Grafik Revenue vs Budget per bulan (Jan s.d. bulan berjalan) dan per Type.",
+      "Tabel Top Branches: Revenue dan Budget MTD/YTD plus Achievement per cabang.",
+      "Top 10 Customers dan Customer Groups berdasarkan Revenue; Top 10 Parts terlaris (by Qty dan by Line Item).",
+    ],
+    notes: ["Achievement = Revenue ÷ Budget. Hijau berarti sudah mencapai budget.", "Total Customer memakai definisi yang sama dengan Customer Trend (unit Active atau masih bertransaksi tahun ini)."],
+    source: "Sales Invoice, Sales Quotations, Budget, Stock On Hand, ABC-FMS, Inventory Profile, Service Call, Warranty, Machine Health Check, Machine_Population. Filter Tanggal dan Cabang berlaku." }),
+
+  "sales.quotation": () => ({
+    purpose: "Memantau Quotation yang terbit, berapa yang menjadi Invoice (Won), berapa yang Lost, dan berapa yang masih Open.",
+    cards: [
+      ["Quotations Issued", "Jumlah Quotation pada periode filter."],
+      ["Win Rate (Converted to Invoice)", "Quotation yang sudah menjadi Invoice ÷ total Quotation. Won ditentukan dari Invoice yang merujuk nomor Quotation di kolom Remarks (\"Based On Sales Quotations <no>.\")."],
+      ["Lost", "Quotation berstatus Closed yang tidak menjadi Invoice."],
+      ["Average Lead Time", "Rata-rata hari dari Quotation sampai Invoice, hanya untuk yang Won."],
+      ["Avg. Quotation/Day", "Rata-rata Quotation per hari kalender dalam rentang filter."],
+    ],
+    reading: ["Status Quotation: Won / Lost / Open.", "Quotation mandek = masih Open, lebih dari " + QUO_STALLED_DAYS + " hari, dan belum pernah menjadi Invoice.", "Resume per Cabang membandingkan Won, Lost, dan Open tiap cabang."],
+    notes: ["Win Rate dan Lead Time baru terisi bila kolom Remarks Invoice berisi nomor Quotation.", "IKE (Odoo): Sales Order yang sudah dikonfirmasi dihitung Won."],
+    source: "Sales Quotations dan Sales Invoice. Filter Tanggal dan Cabang berlaku." }),
+
+  "sales.po": () => ({ draft:true,
+    purpose: "Memantau Sales Order (konfirmasi PO customer) dan apakah sudah ditagih (Invoice).",
+    cards: [["Sales Orders Issued", "Jumlah Sales Order pada periode filter."], ["Open", "Sales Order yang masih terbuka."], ["Invoiced", "Sales Order yang sudah punya Invoice (dari Remarks Invoice \"Based On Sales Orders ...\")."], ["Closed", "Sales Order berstatus Closed."], ["Total Closed – Not Yet Invoiced", "Closed tetapi belum ditagih; kandidat untuk ditindaklanjuti."]],
+    reading: ["Grafik nilai Sales Order per bulan dan status Order.", "Resume per Cabang."],
+    notes: ["Status Invoiced bergantung pada Remarks Invoice yang memuat nomor Sales Order."],
+    source: "Sales Orders dan Sales Invoice. Filter Tanggal dan Cabang berlaku." }),
+
+  "sales.do": () => ({ draft:true,
+    purpose: "Memantau pengiriman (Delivery Order) dan apakah sudah ditagih.",
+    cards: [["Total Delivery", "Jumlah Delivery pada periode filter."], ["Invoiced", "Delivery yang sudah punya Invoice."], ["Completed", "Delivery yang sudah selesai."], ["Not Yet Invoiced", "Delivery yang belum ditagih."], ["Branches Involved", "Jumlah cabang yang punya Delivery."], ["Average Value", "Rata-rata nilai per Delivery."]],
+    reading: ["Grafik volume Delivery per bulan dan per cabang.", "Resume per Cabang."],
+    notes: ["Status Invoiced dibaca dari Remarks Invoice (\"Based On Deliveries ...\")."],
+    source: "Deliveries dan Sales Invoice. Filter Tanggal dan Cabang berlaku." }),
+
+  "sales.invoice": () => ({ draft:true,
+    purpose: "Memantau penagihan (Invoice) semua divisi dan pencapaiannya terhadap Budget.",
+    cards: [["Total Invoice", "Total nilai Invoice pada periode filter."], ["Invoice – Parts / Service / dst", "Nilai Invoice per kategori (kolom Type di Sales Invoice)."], ["MTD / YTD / TTM", "Bulan berjalan, sejak 1 Januari, dan 12 bulan terakhir. Selalu dihitung dari hari ini, tidak terpengaruh filter tanggal (tetapi ikut filter Cabang)."], ["Full Cycle (Quo→SO→DO)", "Invoice yang rantainya lengkap dari Quotation, Sales Order, sampai Delivery."]],
+    reading: ["Tabel Resume: per Cabang × Kategori, berisi nilai Invoice dan pencapaian vs Budget periode yang sama.", "Perbandingan tahun ini vs tahun lalu per bulan (Jan s.d. bulan berjalan)."],
+    notes: ["IKE baru punya 3 kategori (belum ada Tyre dan Lighting Tower).", "Tanpa data Budget, halaman tetap tampil tanpa pencapaian."],
+    source: "Sales Invoice dan Budget." }),
+
+  "sales.topcustomer": () => ({ draft:true,
+    purpose: "20 customer dengan nilai Invoice terbesar pada periode filter, dipecah per kategori Type.",
+    cards: [["Top Total Spend", "Nilai Invoice customer teratas."], ["Share of Total Invoice", "Porsi 20 customer ini terhadap total Invoice."], ["Transacting Customers", "Jumlah customer yang bertransaksi pada periode."]],
+    reading: ["Tabel Top 20: nilai per kategori Type dan total."],
+    notes: ["Nama customer disatukan lewat tab Customer Alias.", "Type di luar kategori yang ditampilkan diabaikan. IKE 3 kategori, IPE 5 kategori (Track Link belum ditampilkan)."],
+    source: "Sales Invoice. Filter Tanggal dan Cabang berlaku." }),
+
+  "sales.pssr": () => ({ draft:true,
+    purpose: "Revenue Invoice per PSSR dibanding Budget pada periode filter.",
+    cards: [["Total Revenue", "Total Invoice semua PSSR yang tampil."], ["Total Budget", "Total Budget PSSR (Budget Cabang = Budget PSSR)."], ["Achievement", "Revenue ÷ Budget."], ["Reassigned to Branch PSSR", "Revenue yang dialihkan ke PSSR default cabang."]],
+    reading: ["Nama PSSR berasal dari kolom Sales Employee di Quotation, dihubungkan ke Invoice lewat Remarks \"Based On Sales Quotations ...\" (hanya IPE).", "Tabel MTD dan YTD memakai bulan acuan, bukan rentang tanggal.", "Revenue Reconciliation per Branch mencocokkan total dengan Dashboard."],
+    notes: ["PSSR milik cabang lain, atau yang tidak ada di daftar PSSR resmi (mis. sudah resign), dialihkan ke PSSR default cabang tempat Invoice terjadi.", "PSSR tanpa Budget disembunyikan; nilainya dicatat di catatan halaman."],
+    source: "Sales Quotations, Sales Invoice, Budget. Filter Tanggal dan Cabang berlaku." }),
+
+  "sales.commodity": () => ({ draft:true,
+    purpose: "Penjualan Tyre: nilai Invoice, customer, dan item terlaris.",
+    cards: [["Tyre Sales", "Total Invoice dengan Type = Tyre pada periode."], ["Customer Tyre (Invoice)", "Jumlah customer yang membeli Tyre."], ["Tyre Qty Delivered", "Qty item Tyre dari Parts Delivery."]],
+    reading: ["Tren penjualan Tyre 12 bulan (berakhir di bulan \"To\" filter atau bulan ini).", "Item terlaris dari Parts Delivery; Item Type = jumlah Item No Tyre berbeda yang diterima customer."],
+    notes: ["Item dianggap Tyre bila Item No diawali " + COMMODITY_TYRE.itemPrefixes.join(" / ") + " atau mengandung \"" + COMMODITY_TYRE.itemContains.join("\", \"") + "\"."],
+    source: "Sales Invoice (Type Tyre) dan Parts Delivery." }),
+
+  "otherIncome": () => ({ draft:true,
+    purpose: "Pendapatan di luar Invoice: Warranty Approved, Rebate Program, dan Bundling Unit.",
+    cards: [["Other Income", "Total per sumber dan mata uang."], ["Bundling Unit", "Pendapatan Bundling Unit."]],
+    reading: ["Ditampilkan per mata uang asal, belum dikonversi ke Rupiah.", "Rebate % = Rebate ÷ Job Card Value per program (YTD)."],
+    notes: ["Rebate Program hanya untuk IPE dan hanya untuk Admin."],
+    source: "Warranty dan Rebate Program." }),
+
+  "parts.abcfms": () => ({ draft:true,
+    purpose: "Klasifikasi part berdasarkan nilai (ABC) dan kecepatan pergerakan (FMS: Fast, Medium, Slow), dengan saran order.",
+    cards: [["Active Part No", "Jumlah Part No yang aktif."], ["Class A Value Share", "Porsi nilai pergerakan yang berasal dari Class A."], ["Order Immediately", "Part dengan status Need To Order, dengan estimasi nilai order."], ["Needs Manual Check", "Stok nol tetapi historisnya jarang dipesan; perlu dicek manual."]],
+    reading: ["Order Suggestion diurutkan Class A→C, lalu nilai order terbesar.", "Part Group Summary merangkum semua grup."],
+    notes: ["Saran order berasal dari kolom status ABC-FMS Analysis."],
+    source: "ABC-FMS Analysis." }),
+
+  "parts.osa": () => ({ draft:true,
+    purpose: "Ketersediaan stok di rak terhadap permintaan (On Shelves Availability).",
+    cards: [["Fulfillment Rate", "Jumlah Part No yang terpenuhi ÷ total permintaan. Hijau bila ≥ " + OSA_GOOD_RATE + "%."], ["Short Stock Items", "Part yang stoknya kurang (Cek < 0)."], ["Total Qty Shortfall", "Total qty yang kurang."], ["Warehouses Involved", "Jumlah gudang yang terlibat."]],
+    reading: ["Daftar part tidak tersupply disertai status Inventory Profile bulan terakhir.", "Tren Fulfillment Rate per bulan (Jan s.d. bulan berjalan) tidak terpengaruh filter tanggal."],
+    notes: ["Dasar hitung adalah jumlah Part No (baris permintaan), bukan nilai Rupiah."],
+    source: "On Shelves Availability dan Inventory Profile." }),
+
+  "parts.stock": () => ({ draft:true,
+    purpose: "Posisi dan nilai stok saat ini.",
+    cards: [["Total Part No in Stock", "Jumlah Part No yang ada stoknya."], ["Total Stock Value", "Nilai stok memakai harga dari sheet Stock On Hand (per Item + Cabang)."], ["Branch", "Cabang yang ditampilkan."], ["Part No without Price", "Part yang belum punya harga."]],
+    reading: ["Nilai stok per cabang dan per Part Group."],
+    notes: ["Total Stock Value konsisten dengan Dashboard_Summary di Google Sheet."],
+    source: "Stock On Hand." }),
+
+  "parts.turnover": () => ({ draft:true,
+    purpose: "Seberapa cepat stok berputar dibanding target perusahaan.",
+    cards: [["Inventory Turnover", "Nilai pergerakan 12 bulan ÷ nilai stok. Target " + TURNOVER_TARGET + "× per tahun."], ["Days of Supply", "Perkiraan berapa hari stok akan bertahan."], ["Underperforming Stock Value", "Nilai stok part yang turnover-nya di bawah target."], ["% Part No Meeting Target", "Persentase Part No yang mencapai target."]],
+    reading: ["Turnover per cabang dan per kelas ABC.", "Daftar Perlu Perhatian diurutkan dari nilai stok terbesar (uang yang paling banyak mengendap)."],
+    notes: ["Bila nilai stok di bawah " + rpJt(TURNOVER_MIN_STOCK_VALUE) + ", turnover ditandai tidak representatif (tampil \"—\").", "Harga stok mengikuti Stock On Hand per Item + Cabang; bila tidak ada, memakai rata-rata per Item, lalu avg (IDR) ABC-FMS."],
+    source: "ABC-FMS Analysis dan Stock On Hand." }),
+
+  "parts.profile": () => ({ draft:true,
+    purpose: "Status perputaran stok: Dead, Slow, Medium, Fast.",
+    cards: [["Total Part No", "Jumlah Part No pada bulan terbaru."], ["Total Inventory Value", "Nilai stok pada bulan terbaru."], ["Dead Stock", "Nilai/jumlah stok berstatus Dead."], ["Fast Moving", "Nilai/jumlah stok berstatus Fast."]],
+    reading: ["Warna: Dead = merah, Slow = oranye, Medium = hijau, Fast = biru.", "Persen per cabang = nilai status ÷ total stok cabang itu.", "Tren bulanan memakai semua periode yang ada; daftar Dead dan Slow Stock bisa di-export."],
+    notes: ["Status berasal dari sheet Inventory Profile (bulan terbaru untuk kartu dan tabel)."],
+    source: "Inventory Profile dan Parts Delivery (qty 12 bulan per Part Group)." }),
+
+  "parts.delivery": () => ({ draft:true,
+    purpose: "Riwayat pengiriman Parts ke customer.",
+    cards: [["Total Delivery", "Jumlah Delivery pada periode."], ["Total Qty Delivered", "Total qty part terkirim."], ["Customer Count / Branch Count", "Jumlah customer dan cabang yang menerima."], ["Avg. Delivery/Day", "Rata-rata per hari kalender dalam rentang filter."]],
+    reading: ["Delivery per bulan, qty per Part Group, dan Item Terlaris (by Qty)."],
+    notes: [],
+    source: "Parts Delivery. Filter Tanggal dan Cabang berlaku." }),
+
+  "service.warranty": () => ({ draft:true,
+    purpose: "Klaim Warranty ke principal.",
+    cards: [["Warranty Claims", "Jumlah klaim."], ["Total Claimed / Approved", "Nilai yang diajukan dan yang disetujui."], ["Approval Rate", "Approved ÷ Claimed."]],
+    reading: ["Klaim per bulan dan status klaim."],
+    notes: [],
+    source: "Warranty. Filter Tanggal dan Cabang berlaku." }),
+
+  "service.mhc": () => ({
+    purpose: "Memantau Machine Health Check: dari inspeksi, quotation, sampai menjadi Invoice atau Lose.",
+    cards: [["Pipeline MHC", "Status dibaca dari kolom MHC STATUS; bila kosong (data lama) diturunkan dari nilai quotation, invoice, dan alasan lose."], ["Open Pipeline", MHC_OPEN_STATUSES.join(" + ") + "."], ["MHC Conversion", "Total Invoice ÷ Total Quotation."]],
+    reading: ["Summary per Branch, Parts vs Service, dan Follow-Up List (daftar yang perlu ditindaklanjuti).", "Quotation Timeliness: rata-rata hari dari tanggal MHC sampai quotation disubmit; terlambat bila lebih dari " + MHC_SUBMIT_SLA_DAYS + " hari.", "Parts Recommendation: ketersediaan part (Ada di cabang bila Stock Branch ≥ Qty; Ada di cabang lain; atau Cari di JDS).", "Inspection Findings dan Input Compliance (kelengkapan input teknisi)."],
+    notes: ["Data lama (tab \"Machine Health Check (Lama)\") ikut ditampilkan untuk tanggal sebelum data Aspire pertama.", "Status Lose menampilkan alasan Lose."],
+    source: "Machine Health Check (Aspire), MHC Parts Recommendation, dan arsip MHC lama. Filter Tanggal dan Cabang berlaku." }),
+
+  "service.mar": () => ({
+    purpose: "Utilisasi, produktivitas, dan kepatuhan input aktivitas mekanik. Rumusnya sama dengan rekap di Aspire.",
+    cards: [["Utilisasi", "(Travel + Working + Reporting) ÷ jam tersedia."], ["Productivity", "(Travel + Working) pada Job Type " + MAR_PRODUCTIVE_TYPES.join(" / ") + " ÷ jam tersedia."], ["Jam tersedia", "Hari kerja × " + MAR_STD_HOURS + " jam. Hari libur (tab Hari Libur), Cuti, Sakit, Ijin, dan Dinas/Training luar tidak dihitung; Ijin ½ hari mengurangi " + MAR_HALF_DAY_HOURS + " jam."]],
+    reading: ["Reporting dihitung maksimal " + MAR_REPORTING_CAP + " jam per hari dan hanya pada hari ada Travel atau Working.", "Dihitung sampai kemarin.", "Input Compliance menunjukkan mekanik yang belum mengisi MAR."],
+    notes: ["MAR wajib diisi sejak " + fmtDate(MAR_REQUIRED_FROM) + ".", "Mekanik tanpa baris MAR pada periode tidak muncul.", "Tanggal yang tertukar format (hari/bulan) diperbaiki otomatis dengan nama hari dan jendela tanggal yang masuk akal."],
+    source: "Mechanic Activity Report (Aspire) dan Hari Libur. Filter Tanggal dan Cabang berlaku." }),
+
+  "service.jobs": () => ({ draft:true,
+    purpose: "Distribusi pekerjaan bengkel dari Service Call.",
+    cards: [["Total Service Call", "Jumlah Service Call."], ["Top Category", "Kategori masalah terbanyak."], ["Technicians Recorded", "Jumlah teknisi yang tercatat."], ["Redo Rate", "Jumlah kasus Redo ÷ total Service Call."]],
+    reading: ["Distribusi Problem Type dan Type (Warranty, Support, Revenue, Policy, Redo).", "Beban kerja per teknisi (8 teratas); Resume per Cabang."],
+    notes: [],
+    source: "Service Call. Filter Tanggal dan Cabang berlaku." }),
+
+  "service.wip": () => ({ draft:true,
+    purpose: "Pekerjaan yang masih berjalan dan umurnya (aging).",
+    cards: [["Jobs in Progress", "Jumlah pekerjaan yang masih open."], ["WIP Value", "Nilai pekerjaan yang berjalan."], ["Aging > 90 Days", "Pekerjaan yang sudah lebih dari 90 hari; perlu perhatian khusus."], ["Branches Involved", "Jumlah cabang terlibat."]],
+    reading: ["Ringkasan per cabang untuk jumlah dan nilai per bucket aging: " + AGING_BUCKETS.join(", ") + "."],
+    notes: ["Dihitung dari SEMUA Service Call yang masih open; tidak dibatasi filter tanggal, hanya ikut filter Cabang."],
+    source: "Service Call." }),
+
+  "service.overhaul": () => ({ draft:true,
+    purpose: "Pekerjaan overhaul Engine dan Transmission.",
+    cards: [["Total Overhaul Job", "Jumlah pekerjaan overhaul."], ["Engine / Transmission", "Pembagian jenis pekerjaan."], ["Work In Progress", "Pekerjaan yang masih berjalan."], ["Invoiced Value", "Nilai yang sudah ditagih."]],
+    reading: ["Status pekerjaan (Open, Close, Cancel) dan Resume per Cabang."],
+    notes: [],
+    source: "Engine & Transmission Overhaul." }),
+
+  "population": () => ({ draft:true,
+    purpose: "Populasi unit customer dan kaitannya dengan kunjungan PSSR dan MHC.",
+    cards: [["Total Units Recorded (Active)", "Unit berstatus Active (kosong atau \"Active\")."], ["Total Customer", "Customer yang punya unit Active atau masih bertransaksi tahun ini; sama dengan Customer Trend."], ["Inactive Units", "Unit Scrap atau Unknown; tidak ikut populasi berjalan."], ["Never Visited by PSSR", "Unit aktif yang belum pernah dikunjungi PSSR."], ["No MHC Yet", "Unit aktif yang belum pernah di-MHC (dicocokkan lewat SN Unit)."], ["Livelink Available", "Unit aktif yang punya data Livelink."]],
+    reading: ["Populasi per cabang, distribusi Sector, dan tahun pembuatan.", "Pencarian unit dan daftar unit yang belum pernah dikunjungi."],
+    notes: ["Kolom Sector, Year of Sales, dan HM AKTUAL dipakai halaman Potential Revenue per Customer."],
+    source: "Machine_Population, Machine Health Check, Quotation, dan Invoice." }),
+
+  "trend.sales": () => ({ draft:true,
+    purpose: "Rantai Quotation → PO → DO → Invoice per customer dalam 12 bulan terakhir.",
+    cards: [["Customers", "Jumlah customer pada filter."], ["Invoice YTD", "Invoice sejak 1 Januari."], ["Growth vs Same Period", "Pertumbuhan dibanding periode yang sama tahun lalu."], ["Carry Over (PO + DO)", "PO/DO bulan-bulan sebelumnya dalam jendela 12 bulan yang belum ditagih dan tidak dibatalkan."]],
+    reading: ["Tabel per customer bisa dilihat berdasarkan Value atau Doc Count.", "Jendela waktu memakai 12 bulan terakhir yang sudah penuh (bulan berjalan tidak dihitung).", "Machine UIO = jumlah unit aktif per customer (sama dengan Customer Trend).", "Auto Remarks dibuat dari nilai Rupiah, apa pun pilihan Value atau Doc Count."],
+    notes: ["Status PO/DO \"sudah ditagih\" memakai pola yang sama dengan halaman Purchase Order dan Delivery Order."],
+    source: "Quotation, Sales Orders, Deliveries, Sales Invoice, Machine_Population." }),
+
+  "trend.customer": () => ({
+    purpose: "Tren pembelian dan Quotation per customer dari tahun ke tahun, disandingkan dengan populasi mesin dan Group.",
+    cards: [["Total Customer", "Customer unik sesuai filter Cabang."], ["Active", "Masih bertransaksi tahun ini."], ["Lapsed", "Pernah beli lalu berhenti, tetapi unitnya masih aktif."], ["Prospect", "Punya unit aktif tetapi belum pernah beli."], ["Inactive", "Berhenti beli dan tanpa unit aktif."], ["Up / Down / New", "Perbandingan Invoice tahun ini dengan periode yang sama tahun lalu."]],
+    reading: ["Semua kolom tahun dipotong pada tanggal dan bulan yang sama (apple-to-apple), misalnya 1 Jan s.d. hari ini.", "Status: Up atau Down bila berubah lebih dari ±" + pct0(CT_STABLE_BAND) + "; Stable bila dalam batas itu; Invoice Stopped bila tahun ini nol padahal pernah beli; New bila baru pertama kali beli tahun ini; Never Purchased bila belum pernah ada Invoice.", "Avg Parts Purchase/Unit = pembelian Parts dibagi unit Active.", "Tabel Customer Group menggabungkan semua customer dalam Group yang sama; klik Group untuk rincian."],
+    notes: ["Cabang \"pemilik\" customer = cabang yang punya populasi unit DAN histori transaksi sekaligus; bila tidak ada, memakai cabang unit aktifnya.", "Halaman ini sengaja tidak ikut filter tanggal karena butuh histori multi-tahun.", "Nama customer yang pernah rename/merger disatukan lewat tab Customer Alias."],
+    source: "Quotation, Sales Invoice, Machine_Population, Customer Alias. Hanya filter Cabang yang berlaku." }),
+
+  "trend.potential": () => ({
+    purpose: "Potensi pendapatan Overhaul Plan (OP) 12 bulan ke depan dari unit Active, dibandingkan dengan Invoice tahun berjalan. Customer yang punya unit tetapi belum pernah belanja tetap muncul.",
+    cards: [
+      ["Potential Revenue (OP)", "Jumlah nilai OP semua unit Active: PM " + rpJt(CP_VAL.pm) + " (HM ≤ " + CP_PM_MAX.toLocaleString("id-ID") + "), Mid Life " + rpJt(CP_VAL.mid) + " (≤ " + CP_MID_MAX.toLocaleString("id-ID") + "), Overhaul " + rpJt(CP_VAL.oh) + " (> " + CP_MID_MAX.toLocaleString("id-ID") + ")."],
+      ["Target Absorb " + pct0(CP_ABSORB), pct0(CP_ABSORB) + " × Potential Revenue: bagian potensi yang ditargetkan menjadi Invoice."],
+      ["Invoice " + new Date().getFullYear() + " YTD", "Invoice Parts dan Service 1 Januari s.d. hari ini milik customer yang punya unit."],
+      ["Pencapaian vs Target Absorb", "Invoice YTD ÷ Target Absorb. 100% = target tercapai."],
+      ["Deviasi", "Invoice YTD − Target Absorb. Minus (merah) = belum tercapai."],
+    ],
+    reading: ["Unit per Kategori: jumlah unit PM, Mid Life, dan Overhaul per customer; klik baris untuk rincian unit (HM, sumber HM, kategori).", "Bar Pencapaian: hijau ≥ 100%, kuning 50–99%, merah < 50%.", "Status mengikuti aturan Customer Trend.", "Filter: Group atau Customer, Unit per Kategori, Sector, Status, Pencapaian, Potential minimal, dan urutan."],
+    notes: ["Target Absorb dihitung setahun penuh, jadi pencapaian terlihat kecil di awal tahun dan baru wajar mendekati akhir tahun.", "HM unit = kolom \"HM AKTUAL\" di Machine_Population bila ada; bila tidak, estimasi = hari kerja (Senin–Sabtu) sejak Tahun Penjualan × jam per hari Sector.", "Unit tanpa Sector yang dikenali belum masuk hitungan.", "Tabel Per Sector dan Per Cabang membagi Invoice customer rata per unit (perkiraan)."],
+    source: "Machine_Population (unit Active) dan Sales Invoice. Filter Cabang berlaku; filter tanggal tidak berlaku (selalu YTD)." }),
+
+  "customerCoverage": () => ({ draft:true,
+    purpose: "Seberapa banyak customer yang tercover (ada transaksi) per cabang per bulan.",
+    cards: [["Total Customer", "Customer yang diukur."], ["Coverage This Month", "Persentase customer yang punya minimal 1 transaksi (Quotation, Invoice, atau Parts Delivery) bulan ini."], ["Highest / Lowest Coverage", "Cabang dengan coverage tertinggi dan terendah."]],
+    reading: ["Coverage % = customer tercover ÷ Measured Customers (Active + Lapsed). Prospect dan Inactive tidak ikut menjadi pembagi.", "Active = masih transaksi tahun ini; Lapsed = pernah beli lalu berhenti tetapi unit masih aktif; Prospect = punya unit aktif belum pernah beli; Inactive = berhenti beli dan tanpa unit aktif.", "\"Served, Owned by Another Branch\" = customer yang bertransaksi di cabang ini tetapi unit aktifnya tercatat di cabang lain."],
+    notes: ["Kepemilikan cabang memakai logika yang sama dengan Customer Trend.", "Warna merah = coverage rendah."],
+    source: "Quotation, Sales Invoice, Parts Delivery, Machine_Population." }),
+
+  "settings": () => ({ draft:true, purpose: "Mengatur tampilan, yaitu mode terang atau gelap.", cards: [], reading: ["Pilihan disimpan di browser ini."], notes: [], source: "Tidak memakai data dari Sheet." }),
+};
+
+const GUIDE_GLOSSARY = () => [
+  ["YTD / MTD / TTM", "Year-to-Date (sejak 1 Januari), Month-to-Date (sejak awal bulan), dan Trailing Twelve Months (12 bulan terakhir)."],
+  ["Win Rate", "Persentase Quotation yang menjadi Invoice. Won = ada Invoice yang merujuk nomor Quotation."],
+  ["Lost", "Quotation berstatus Closed yang tidak menjadi Invoice."],
+  ["Lead Time", "Rata-rata hari dari Quotation sampai Invoice."],
+  ["Budget / Achievement", "Target Revenue dari tab Budget. Achievement = Revenue ÷ Budget."],
+  ["Carry Over", "PO atau DO bulan sebelumnya yang belum ditagih dan tidak dibatalkan."],
+  ["UIO", "Unit in Operation: unit yang beroperasi (unit Active di Machine Population)."],
+  ["Unit Active", "Unit dengan Status kosong atau \"Active\". Scrap dan Unknown tidak dihitung."],
+  ["Active / Lapsed / Prospect / Inactive", "Kategori aktivitas customer. Active = masih transaksi tahun ini; Lapsed = berhenti beli tetapi unit aktif; Prospect = punya unit aktif belum pernah beli; Inactive = berhenti beli dan tanpa unit aktif."],
+  ["Up / Down / Stable", "Perubahan Invoice vs periode yang sama tahun lalu: Up atau Down bila lebih dari ±" + pct0(CT_STABLE_BAND) + ", selain itu Stable."],
+  ["Invoice Stopped / New / Never Purchased", "Tahun ini nol padahal pernah beli / baru pertama kali beli tahun ini / belum pernah ada Invoice."],
+  ["OP (Overhaul Plan)", "Rencana pekerjaan besar unit berdasarkan HM. Nilainya menjadi Potential Revenue."],
+  ["PM / Mid Life / Overhaul", "Kategori OP berdasarkan HM: PM ≤ " + CP_PM_MAX.toLocaleString("id-ID") + ", Mid Life ≤ " + CP_MID_MAX.toLocaleString("id-ID") + ", Overhaul di atasnya."],
+  ["HM", "Hour Meter: jam kerja unit. Bisa aktual (Livelink atau T-Box) atau estimasi."],
+  ["Target Absorb", pct0(CP_ABSORB) + " dari Potential Revenue yang ditargetkan menjadi Invoice."],
+  ["Pencapaian / Deviasi", "Pencapaian = Invoice YTD ÷ Target Absorb. Deviasi = Invoice YTD − Target Absorb."],
+  ["ABC / FMS", "ABC = kelas nilai part (A terbesar). FMS = Fast, Medium, Slow moving (kecepatan pergerakan)."],
+  ["OSA / Fulfillment Rate", "On Shelves Availability. Fulfillment Rate = permintaan terpenuhi ÷ total permintaan (hijau ≥ " + OSA_GOOD_RATE + "%)."],
+  ["Inventory Turnover", "Nilai pergerakan 12 bulan ÷ nilai stok. Target perusahaan " + TURNOVER_TARGET + "× per tahun."],
+  ["Dead / Slow / Medium / Fast Stock", "Status perputaran stok dari sheet Inventory Profile."],
+  ["Aging / WIP", "Umur pekerjaan yang masih berjalan (Work In Progress), dikelompokkan per bucket hari."],
+  ["Redo", "Pekerjaan ulang karena pekerjaan sebelumnya bermasalah. Redo Rate = Redo ÷ total Service Call."],
+  ["MHC", "Machine Health Check: inspeksi preventif unit oleh teknisi; hasilnya menjadi Quotation."],
+  ["SLA Quotation MHC", "Quotation dianggap terlambat bila disubmit lebih dari " + MHC_SUBMIT_SLA_DAYS + " hari sesudah tanggal MHC."],
+  ["MAR", "Mechanic Activity Report: laporan aktivitas harian mekanik dari Aspire."],
+  ["Utilisasi / Productivity", "Utilisasi = (Travel + Working + Reporting) ÷ jam tersedia. Productivity = (Travel + Working) pada Job Type Revenue, Warranty, Policy ÷ jam tersedia."],
+  ["PSSR", "Product Support Sales Representative: sales parts dan service yang memegang customer."],
+  ["Customer Alias", "Tab untuk menyatukan nama customer yang pernah rename atau merger."],
+  ["Livelink / T-Box", "Sistem telematika unit (JCB Livelink, SDLG T-Box) yang menyediakan HM aktual."],
+  ["JDS", "Sistem principal JCB tempat memesan dan mengecek ketersediaan part."],
+  ["Sector", "Sektor industri pemakai unit (Mining, Plantation, dll.); menentukan estimasi jam kerja per hari."],
+];
+
+let guideOpen = false, guideTab = "page", guideKey = null, guideTermQ = "";
+function guideKeyTitle(k){ return (PAGE_TITLES[k] || [k])[0]; }
+function guideBullets(arr){ return arr.length ? `<ul>${arr.map(x => `<li>${escapeHtml(x)}</li>`).join("")}</ul>` : ""; }
+function guidePageHtml(k){
+  const fn = PAGE_GUIDES[k];
+  if(!fn) return `<div class="gd-sec"><div class="gd-warn">Panduan halaman ini belum tersedia.</div></div>`;
+  let g; try{ g = fn(); }catch(e){ return `<div class="gd-sec"><div class="gd-warn">Panduan gagal dimuat: ${escapeHtml(e.message)}</div></div>`; }
+  let h = "";
+  if(g.draft) h += `<div class="gd-draft">Draf dari pembacaan kode, belum dikoreksi pemilik. Mohon beri tahu bila ada yang kurang tepat.</div>`;
+  h += `<div class="gd-sec"><h3>Fungsi halaman</h3><p>${escapeHtml(g.purpose)}</p></div>`;
+  if(g.cards && g.cards.length) h += `<div class="gd-sec"><h3>Cara membaca kartu</h3><div class="gd-t">${g.cards.map(c => `<b>${escapeHtml(c[0])}</b><span>${escapeHtml(c[1])}</span>`).join("")}</div></div>`;
+  if(g.reading && g.reading.length) h += `<div class="gd-sec"><h3>Cara membaca tabel dan grafik</h3>${guideBullets(g.reading)}</div>`;
+  if(g.notes && g.notes.length) h += `<div class="gd-sec"><h3>Perlu diperhatikan</h3><div class="gd-warn">${g.notes.map(x => "• " + escapeHtml(x)).join("<br>")}</div></div>`;
+  if(g.source) h += `<div class="gd-sec"><h3>Sumber data dan filter</h3><div class="gd-src">${escapeHtml(g.source)}</div></div>`;
+  return h;
+}
+function guideTermsHtml(){
+  const q = guideTermQ.trim().toLowerCase();
+  const rows = GUIDE_GLOSSARY().filter(r => !q || r[0].toLowerCase().includes(q) || r[1].toLowerCase().includes(q));
+  return `<input type="search" id="gd-q" class="gd-search" placeholder="Cari istilah..." value="${escapeHtml(guideTermQ)}">` +
+    (rows.length ? `<div class="gd-t gd-terms">${rows.map(r => `<b>${escapeHtml(r[0])}</b><span>${escapeHtml(r[1])}</span>`).join("")}</div>` : `<div class="gd-warn">Istilah tidak ditemukan.</div>`);
+}
+function guideAllHtml(){
+  let h = `<div class="gd-sec"><p>Pilih halaman untuk membaca panduannya.</p></div>`;
+  MENU.forEach(m => {
+    const items = m.children ? m.children : [m];
+    h += `<div class="gd-sec"><h3>${escapeHtml(m.label)}</h3>` + items.map(i => `<a class="gd-link" data-gk="${i.key}">${escapeHtml(i.label)}${PAGE_GUIDES[i.key] ? "" : " (belum ada)"}</a>`).join("") + `</div>`;
+  });
+  return h;
+}
+function guideRender(){
+  const panel = document.getElementById("guide-panel");
+  if(!panel) return;
+  if(!guideKey) guideKey = currentPage;
+  const tabs = [["page", "Halaman ini"], ["terms", "Istilah & Rumus"], ["all", "Semua Halaman"]];
+  panel.innerHTML = `
+    <div class="gd-head"><button class="gd-x" id="gd-close" aria-label="Tutup">✕</button>
+      <h2>❓ Cara membaca halaman ini</h2><div class="gd-sub">${escapeHtml(guideKeyTitle(guideKey))}</div>
+      <div class="gd-tabs">${tabs.map(t => `<button class="gd-tab${guideTab === t[0] ? " on" : ""}" data-gt="${t[0]}">${t[1]}</button>`).join("")}</div></div>
+    <div class="gd-body">${guideTab === "page" ? guidePageHtml(guideKey) : guideTab === "terms" ? guideTermsHtml() : guideAllHtml()}</div>
+    <div class="gd-foot"><span>Angka panduan mengikuti aturan di dashboard</span><span>${BUILD_TAG}</span></div>`;
+  document.getElementById("gd-close").addEventListener("click", guideClose);
+  panel.querySelectorAll(".gd-tab").forEach(b => b.addEventListener("click", () => { guideTab = b.dataset.gt; guideRender(); }));
+  panel.querySelectorAll(".gd-link").forEach(a => a.addEventListener("click", () => { guideKey = a.dataset.gk; guideTab = "page"; guideRender(); }));
+  const q = document.getElementById("gd-q");
+  if(q){ q.addEventListener("input", () => { guideTermQ = q.value; const pos = q.selectionStart; guideRender(); const n = document.getElementById("gd-q"); n.focus(); n.setSelectionRange(pos, pos); }); }
+}
+function guideEnsure(){
+  if(document.getElementById("guide-panel")) return;
+  const ov = document.createElement("div"); ov.id = "guide-overlay"; ov.addEventListener("click", guideClose);
+  const pn = document.createElement("aside"); pn.id = "guide-panel";
+  document.body.appendChild(ov); document.body.appendChild(pn);
+  document.addEventListener("keydown", e => { if(e.key === "Escape" && guideOpen) guideClose(); });
+}
+function guideOpenPanel(){ guideEnsure(); guideOpen = true; guideKey = currentPage; guideTab = "page"; guideRender();
+  document.getElementById("guide-overlay").classList.add("show"); document.getElementById("guide-panel").classList.add("show"); }
+function guideClose(){ guideOpen = false; document.getElementById("guide-overlay")?.classList.remove("show"); document.getElementById("guide-panel")?.classList.remove("show"); }
+function guideOnNavigate(){ if(guideOpen && guideTab !== "terms"){ guideKey = currentPage; guideTab = "page"; guideRender(); } }
 
 const PAGE_RENDERERS = {
   "dashboard": renderDashboard,
